@@ -58,6 +58,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=None, help="Ne traiter que les N premières communes (test).")
     parser.add_argument("--exercice", type=int, default=None, help="Exercice précis (défaut : le plus récent par commune).")
     parser.add_argument("--publish-every", type=int, default=25, help="Publier un instantané toutes les N communes (défaut 25).")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Reprendre un calcul interrompu : sauter les communes déjà présentes dans le classement (les échecs sont retentés).",
+    )
     return parser.parse_args()
 
 
@@ -109,12 +114,16 @@ def main() -> int:
             communes = list_communes_above_population(args.min_population, settings=batch_settings)
             if args.code_departement:
                 communes = [c for c in communes if str(c.get("code")).startswith(args.code_departement)]
+            con, build_path = rankings.start_build(SETTINGS)
+            if args.resume:
+                done = rankings.computed_codes(con)
+                before = len(communes)
+                communes = [c for c in communes if c.get("code") not in done]
+                print(f"[compute_rankings] Reprise : {before - len(communes)} commune(s) déjà calculée(s), ignorée(s).")
             if args.limit:
                 communes = communes[: args.limit]
             total = len(communes)
-            print(f"[compute_rankings] {total} commune(s) à calculer.")
-
-            con, build_path = rankings.start_build(SETTINGS)
+            print(f"[compute_rankings] {total} commune(s) à calculer.", flush=True)
             started = time.time()
             failures = 0
             for i, commune in enumerate(communes, start=1):

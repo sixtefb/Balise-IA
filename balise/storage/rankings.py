@@ -235,6 +235,11 @@ def record_ranking_error(
     )
 
 
+def computed_codes(con: duckdb.DuckDBPyConnection) -> set[str]:
+    """Codes INSEE déjà présents dans le classement (pour reprendre un calcul interrompu)."""
+    return {row[0] for row in con.execute("SELECT code_insee FROM commune_rankings").fetchall()}
+
+
 def get_ranking_coverage(con: duckdb.DuckDBPyConnection) -> dict:
     """Nombre de communes calculées avec succès / en échec, et date du calcul le plus ancien."""
     ok_count, oldest = con.execute(

@@ -184,6 +184,13 @@ def test_new_build_keeps_previously_published_communes(settings_with_tmp_cache):
         assert {c["nom"] for c in rankings.query_national_ranking(ro)} == {"A", "C"}
 
 
+def test_computed_codes_lists_ranked_communes_only(settings_with_tmp_cache):
+    con, _ = _build_con(settings_with_tmp_cache)
+    _ain(con, "00001", "A", 42, "Vigilance")
+    rankings.record_ranking_error(con, code_insee="00002", nom="B", code_postal="00000", error="x")
+    assert rankings.computed_codes(con) == {"00001"}
+
+
 def test_build_lock_prevents_concurrent_builds(settings_with_tmp_cache):
     with rankings.build_lock(settings_with_tmp_cache):
         with pytest.raises(rankings.RankingsBuildInProgressError):
