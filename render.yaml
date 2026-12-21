@@ -5,24 +5,32 @@ services:
     region: frankfurt
     plan: starter
     buildCommand: "pip install -r requirements.txt"
-    # Pré-chauffe le cache national "Entretien" (DECP, ~2 min) AVANT que le
-    # service ne prenne du trafic, dans un process séparé qui a le temps
-    # qu'il faut. Ne surtout pas faire ça en tâche de fond dans le process
-    # qui sert les requêtes : avec un seul worker gunicorn "sync", un
-    # pré-chauffage aussi long empêche le worker de répondre au signal de
-    # vie du maître, qui finit par le tuer (WORKER TIMEOUT -> SIGKILL,
-    # constaté en direct) - le service plante avant même sa première vraie
-    # requête. Échoue silencieusement si le réseau n'est pas dispo à cet
-    # instant (scripts/warm_cache.py) : le cache se remplira alors, plus
-    # lentement, à la première requête réelle qui en a besoin.
-    preDeployCommand: "python scripts/warm_cache.py"
+    # Pas de preDeployCommand : sur Render, la pré-commande de déploiement
+    # tourne sur une instance séparée SANS accès au disque persistant
+    # (/var/data). Un pré-chauffage du cache à cet endroit écrivait donc dans
+    # un fichier jeté aussitôt : il n'a jamais rempli le vrai cache.
+    #
+    # Le pré-chauffage du cache national "Entretien" (DECP, ~2 min la
+    # première fois, quasi instantané ensuite tant que le cache a moins de
+    # 30 jours) est fait ici, sur l'instance qui a le disque, AVANT que
+    # gunicorn ne démarre - dans un process séparé qui a le temps qu'il faut.
+    # Ne surtout pas le faire en tâche de fond dans le process qui sert les
+    # requêtes : avec un seul worker gunicorn "sync", un pré-chauffage aussi
+    # long empêche le worker de répondre au signal de vie du maître, qui
+    # finit par le tuer (WORKER TIMEOUT -> SIGKILL, constaté en direct).
+    # warm_cache.py ne fait jamais échouer le démarrage (erreurs réseau
+    # ignorées : le cache se remplira à la première requête réelle).
+    #
     # 1 seul worker : DuckDB n'autorise qu'un seul processus en écriture à
-    # la fois sur le fichier de cache (data/cache/balise.duckdb). Plusieurs
-    # workers gunicorn écrivant en parallèle provoqueraient des erreurs de
-    # verrou. --timeout large pour couvrir un appel OFGL non caché sur une
-    # nouvelle strate/exercice (~20-30s), avec une marge pour la latence
-    # réseau propre à l'infrastructure Render.
-    startCommand: "gunicorn server:app --bind 0.0.0.0:$PORT --workers 1 --timeout 180"
+    # la fois sur un fichier (data/cache/balise.duckdb). --timeout large pour
+    # couvrir un appel OFGL non caché sur une nouvelle strate/exercice
+    # (~20-30s), avec une marge pour la latence réseau de Render.
+    #
+    # Le classement national (scripts/compute_rankings.py) se lance à la
+    # main depuis le Shell Render de ce service (les cron jobs Render n'ont
+    # pas accès au disque). Il écrit dans ses propres fichiers
+    # (batch_cache.duckdb, rankings.duckdb) : il ne bloque jamais le site.
+    startCommand: "python scripts/warm_cache.py && gunicorn server:app --bind 0.0.0.0:$PORT --workers 1 --timeout 180"
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9

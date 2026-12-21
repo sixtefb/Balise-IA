@@ -18,11 +18,22 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # déploiement, ex. Render, pour pointer vers un disque persistant monté à un
 # chemin qui ne correspond pas forcément à PROJECT_ROOT/data/cache).
 _cache_dir_override = os.environ.get("BALISE_CACHE_DIR")
-DEFAULT_CACHE_DB_PATH = (
-    Path(_cache_dir_override) / "balise.duckdb"
-    if _cache_dir_override
-    else PROJECT_ROOT / "data" / "cache" / "balise.duckdb"
-)
+_CACHE_DIR = Path(_cache_dir_override) if _cache_dir_override else PROJECT_ROOT / "data" / "cache"
+
+# Trois fichiers DuckDB distincts, parce que DuckDB n'autorise qu'un seul
+# processus à la fois sur un fichier ouvert en écriture (constaté en direct :
+# le second processus échoue immédiatement, sans attendre). Le serveur web et
+# le calcul en masse (scripts/compute_rankings.py) tournent dans deux
+# processus différents et ne doivent donc jamais partager un fichier en
+# écriture :
+# - DEFAULT_CACHE_DB_PATH : cache des appels API du serveur web (seul écrivain).
+# - DEFAULT_BATCH_CACHE_DB_PATH : cache des appels API du calcul en masse (seul écrivain).
+# - DEFAULT_RANKINGS_DB_PATH : classement publié, remplacé d'un bloc (copie +
+#   renommage atomique) par le calcul en masse, ouvert en lecture seule par le
+#   serveur web — voir balise.storage.rankings.
+DEFAULT_CACHE_DB_PATH = _CACHE_DIR / "balise.duckdb"
+DEFAULT_BATCH_CACHE_DB_PATH = _CACHE_DIR / "batch_cache.duckdb"
+DEFAULT_RANKINGS_DB_PATH = _CACHE_DIR / "rankings.duckdb"
 
 
 @dataclass(frozen=True)
@@ -337,6 +348,8 @@ DEFAULT_MAINTENANCE_CPV_CODES: tuple[CpvCode, ...] = (
 @dataclass(frozen=True)
 class Settings:
     cache_db_path: Path = DEFAULT_CACHE_DB_PATH
+    batch_cache_db_path: Path = DEFAULT_BATCH_CACHE_DB_PATH
+    rankings_db_path: Path = DEFAULT_RANKINGS_DB_PATH
     cache_ttl_days: int = 30
     insee: InseeApiSettings = field(default_factory=InseeApiSettings)
     ofgl: OfglApiSettings = field(default_factory=OfglApiSettings)

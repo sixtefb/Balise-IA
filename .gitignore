@@ -4,5 +4,9 @@ __pycache__/
 venv/
 data/cache/*.duckdb
 data/cache/*.duckdb.wal
+# Verrou et fichiers de travail du classement (scripts/compute_rankings.py)
+data/cache/*.duckdb.lock
+data/cache/*.duckdb.build-*
+data/cache/*.duckdb.staging-*
 *.egg-info/
 .pytest_cache/

@@ -7,13 +7,15 @@ premier appel (4 requêtes, une par code CPV), puis mis en cache 30 jours et
 réutilisé pour absolument toutes les communes. Sans pré-chauffage, c'est la
 toute première requête /api/audit reçue par le service en production qui
 paierait ces ~2 min en plein milieu d'une requête HTTP (risque de dépasser
-le timeout du proxy). Ce script fait ce travail pendant le build/déploiement
-plutôt que pendant une requête utilisateur.
+le timeout du proxy). Ce script fait ce travail au démarrage du service,
+juste avant gunicorn, plutôt que pendant une requête utilisateur.
 
-Utilisé comme preDeployCommand par render.yaml. Volontairement silencieux
-sur les erreurs réseau : un échec ici ne doit pas bloquer le déploiement —
-le cache sera simplement reconstruit (plus lentement) à la première
-requête réelle si ce script n'a pas pu le pré-remplir.
+Lancé par la startCommand de render.yaml ("python scripts/warm_cache.py &&
+gunicorn ..."). PAS en preDeployCommand : sur Render, celle-ci tourne sur une
+instance sans accès au disque persistant, donc le cache qu'elle remplissait
+était perdu aussitôt. Volontairement silencieux sur les erreurs réseau : un
+échec ici ne doit pas empêcher le site de démarrer — le cache sera
+simplement reconstruit (plus lentement) à la première requête réelle.
 """
 
 from __future__ import annotations
@@ -37,8 +39,8 @@ def main() -> int:
     started = time.time()
     try:
         totals = decp.get_maintenance_spending_by_commune()
-    except decp.DecpError as exc:
-        print(f"[warm_cache] Échec (non bloquant, le cache se remplira à la première requête réelle) : {exc}")
+    except Exception as exc:  # noqa: BLE001 - lancé avant gunicorn avec "&&" : ne doit JAMAIS empêcher le site de démarrer
+        print(f"[warm_cache] Échec (non bloquant, le cache se remplira à la première requête réelle) : {exc!r}")
         return 0
 
     elapsed = time.time() - started

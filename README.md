@@ -48,6 +48,12 @@ réel — score, écarts par poste de dépense vs strate, marchés publics
 notables (DECP), export XLSX. Voir [Interface web](#interface-web)
 ci-dessous.
 
+**Classement national en masse** (`scripts/compute_rankings.py`,
+`balise/storage/rankings.py`) : le même calcul que le rapport individuel,
+répété sur toutes les communes ≥ 10 000 hab. et décliné par région →
+département → commune, consultable dans l'onglet "Classement national" de
+l'interface. Voir [Classement national](#classement-national-calcul-en-masse).
+
 `audit.py` (CLI) ne produit encore que la fiche d'identité (étape 1/3) : le
 rapport complet n'est aujourd'hui disponible que via l'interface web /
 l'API — `balise/report/markdown.py::render_audit_report` reste à
@@ -276,6 +282,60 @@ l'affichage d'avertissements) :
   à la médiane de son groupe) déclenchent chacun l'avertissement à bon
   escient.
 
+## Classement national (calcul en masse)
+
+Balise fait les deux à la fois :
+- **l'individuel** : rapport détaillé d'une mairie à la demande (recherche,
+  PDF, XLSX), comme avant ;
+- **le calcul de masse** : toutes les communes au-dessus d'un seuil de
+  population (10 000 hab. par défaut, ~1 070 communes) calculées d'avance
+  et classées, avec agrégats par région et par département.
+
+Il n'y a **qu'un seul moteur de score** : le classement appelle exactement
+le même `balise.pipeline.run_audit` que l'écran de recherche et stocke le
+rapport complet de chaque commune. Cliquer sur une commune du classement
+ouvre ce rapport stocké, identique au rapport individuel.
+
+```bash
+python scripts/compute_rankings.py --code-departement 27 --limit 5  # test rapide
+python scripts/compute_rankings.py                                 # France entière, >= 10 000 hab.
+python scripts/compute_rankings.py --min-population 20000          # autre seuil
+```
+
+Comptez ~2 min de démarrage à froid (fetch national DECP "Entretien", une
+fois) puis quelques secondes par commune — de l'ordre de 1 à 3 h pour la
+France entière selon la latence des API. Les communes en échec (données
+OFGL absentes, etc.) sont listées à part, jamais inventées. Relancer le
+script met à jour les communes recalculées sans effacer les autres.
+
+API (lecture seule) : `/api/classement/regions`,
+`/api/classement/departements?code_region=`,
+`/api/classement/communes?code_departement=&tri=asc|desc`,
+`/api/classement/national?tri=asc|desc&limit=`,
+`/api/classement/coverage`, `/api/classement/commune/<code_insee>`.
+
+**Le calcul peut tourner pendant que le site est en ligne** (vérifié en
+direct : audits individuels et classement servis normalement pendant un
+calcul). DuckDB refuse qu'un second processus ouvre un fichier déjà tenu en
+écriture par un autre, d'où trois fichiers distincts dans `BALISE_CACHE_DIR` :
+
+| Fichier | Écrit par | Lu par |
+| --- | --- | --- |
+| `balise.duckdb` | serveur web (cache API) | serveur web |
+| `batch_cache.duckdb` | calcul en masse (son propre cache API) | calcul en masse |
+| `rankings.duckdb` | calcul en masse, par copie + renommage atomique | serveur web, en lecture seule |
+
+Le calcul travaille sur un fichier privé et publie un instantané toutes les
+`--publish-every` communes (25 par défaut) : le classement s'enrichit en
+direct sur le site, et un calcul interrompu ne perd que les dernières
+communes. Un verrou empêche deux calculs simultanés.
+
+⚠️ **Avant toute diffusion publique** d'un classement nominatif des
+communes : faire relire la méthodologie et la formulation par un avocat
+(risque de diffamation envers les élus), publier la méthodologie complète,
+et garder le vocabulaire factuel ("écart à la moyenne du groupe"), pas
+"mal gérée".
+
 ## Déploiement (Render)
 
 **Vercel n'est pas adapté à cette appli** : ses fonctions serverless ont un
@@ -306,9 +366,14 @@ Points d'attention :
   cache à chaque redémarrage/veille du service (le plan gratuit met le
   service en veille après 15 min d'inactivité), ce qui peut faire
   réapparaître le fetch "Entretien" de ~2 min à chaque réveil.
-- **Pré-chauffage via `preDeployCommand`** (`scripts/warm_cache.py`) : le
-  fetch national "Entretien" (~2 min) tourne **avant** que le service ne
-  prenne du trafic, dans un process séparé. Ne surtout pas le lancer en
+- **Pré-chauffage dans la `startCommand`** (`python scripts/warm_cache.py &&
+  gunicorn ...`) : le fetch national "Entretien" (~2 min la première fois,
+  instantané ensuite tant que le cache a moins de 30 jours) tourne **avant**
+  gunicorn, dans un process séparé. *Correction* : une version précédente le
+  mettait en `preDeployCommand`, or sur Render la pré-commande tourne sur une
+  instance **sans accès au disque persistant** — le cache qu'elle remplissait
+  était jeté aussitôt, ce pré-chauffage n'a donc jamais servi en production.
+  Ne surtout pas le lancer en
   tâche de fond dans le process qui sert les requêtes HTTP — une première
   version faisait ça, et avec un seul worker gunicorn en mode "sync", ce
   travail long empêchait le worker de répondre au signal de vie du maître,
@@ -318,14 +383,22 @@ Points d'attention :
   strate/exercice (~20-40s, marge réseau Render incluse) reste possible sur
   une requête individuelle — `--timeout 180` dans `startCommand` couvre ce
   cas.
+- **Lancer le classement national sur Render** : depuis l'onglet **Shell**
+  du service web (plan payant), car c'est la seule chose qui a accès au
+  disque — ni la pré-commande de déploiement, ni les cron jobs, ni les jobs
+  ponctuels Render n'y ont accès. Pour qu'il survive à la fermeture du
+  Shell :
+  `nohup python scripts/compute_rankings.py > /var/data/rankings.log 2>&1 &`
+  puis `tail -f /var/data/rankings.log` pour suivre. Un redéploiement ou
+  redémarrage du service interrompt le calcul (les communes déjà publiées
+  sont conservées ; relancer pour compléter).
 - **Si le service a été créé via "New +" -> "Web Service"** (pas
   "Blueprint") : `render.yaml` n'est pas lu automatiquement, il faut
   configurer à la main dans Settings :
   - Build Command : `pip install -r requirements.txt`
-  - Pre-Deploy Command : `python scripts/warm_cache.py` (si ce champ
-    n'existe pas sur ton plan/UI, lance-le une fois manuellement via l'onglet
-    "Shell" après le premier déploiement)
-  - Start Command : `gunicorn server:app --bind 0.0.0.0:$PORT --workers 1 --timeout 180`
+  - Pre-Deploy Command : **vide** (si `python scripts/warm_cache.py` y
+    figure, l'enlever : sans effet sur Render, voir plus haut)
+  - Start Command : `python scripts/warm_cache.py && gunicorn server:app --bind 0.0.0.0:$PORT --workers 1 --timeout 180`
   - Variable d'environnement `BALISE_CACHE_DIR` pointant vers le point de
     montage du disque persistant (ex. `/var/data`)
 
@@ -349,13 +422,15 @@ server.py                      # serveur Flask : sert static/ + GET /api/audit, 
 render.yaml                    # Blueprint de déploiement Render (voir section Déploiement)
 static/                        # interface web (JS natif, sans framework) : index.html, app.js, vendor/exceljs.min.js
 scripts/probe_apis.py          # sonde manuelle des 3 API, JSON brut, à lancer en premier
-scripts/warm_cache.py          # pré-chauffage manuel/CI du cache national "Entretien" (voir server.py et Déploiement)
+scripts/warm_cache.py          # pré-chauffage du cache national "Entretien", lancé avant gunicorn (voir Déploiement)
+scripts/compute_rankings.py    # calcul en masse du classement national (voir Classement national)
 balise/
   config.py                    # tous les seuils/paramètres configurables (strates, scoring, cache, alias de champs)
   models.py                    # CommuneIdentity — couche "public benchmark"
   pipeline.py                  # orchestration complète : résolution commune + score + marchés notables (run_audit)
   client_data/                 # couche future pour les données transmises par le client (non implémentée)
   storage/db.py                # cache local DuckDB (résolutions INSEE + cache générique par requête OFGL/DECP)
+  storage/rankings.py          # classement national : construction, publication atomique, requêtes région/département
   ingestion/
     _opendatasoft.py           # client générique API OpenDataSoft v2.1 "records" (pagination limit/offset)
     _http.py                   # téléchargement HTTP en flux (inutilisé pour l'instant, gardé pour un futur besoin de fichier bulk)
@@ -420,9 +495,13 @@ premier appel réel montre des données absentes ou trop anciennes.
 
 ## Prochaines étapes
 
-Normalisation, scoring, et interface web connectée sont faits (voir plus
-haut). Reste :
+Normalisation, scoring, interface web et classement national sont faits
+(voir plus haut). Reste :
 
+0. **Classement national complet** : lancer `scripts/compute_rankings.py`
+   sur toute la France (seules quelques communes de l'Eure sont calculées à
+   ce jour), puis : pages publiques permanentes par commune (SEO), carte
+   colorée par score, méthodologie publique, export CSV du classement.
 1. **Rapport CLI/Markdown** : `render_audit_report` (`balise/report/markdown.py`)
    reste un squelette — le rapport complet n'existe aujourd'hui que côté
    web/API (`balise/pipeline.py::run_audit`). Le brancher sur `audit.py`

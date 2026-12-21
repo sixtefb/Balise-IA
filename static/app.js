@@ -25,6 +25,7 @@ const screens = {
   input: document.getElementById('screen-input'),
   loading: document.getElementById('screen-loading'),
   report: document.getElementById('screen-report'),
+  classement: document.getElementById('screen-classement'),
 };
 
 let lastReport = null;
@@ -720,3 +721,219 @@ document.getElementById('btn-export-pdf').addEventListener('click', async () => 
     label.textContent = originalLabel;
   }
 });
+
+// ---- Classement national (calcul en masse) ----
+
+let classementTri = 'asc';
+let classementBreadcrumbStack = [{ label: 'France', render: () => loadClassementRegions() }];
+
+function verdictBadgeHtml(verdict) {
+  const vs = VERDICT_STYLE[verdict] || VERDICT_STYLE.Vigilance;
+  return `<span class="mono" style="font-size:10.5px; font-weight:600; padding:3px 9px; color:${vs.color}; background:${vs.bg}; white-space:nowrap;">${escapeHtml(verdict)}</span>`;
+}
+
+function scoreCellHtml(score) {
+  return `<span class="mono" style="font-size:13px; font-weight:700;">${score}</span><span class="mono" style="font-size:10.5px; color:#9a9b9f;">/100</span>`;
+}
+
+document.getElementById('btn-show-classement').addEventListener('click', () => {
+  showScreen('classement');
+  loadClassementCoverage();
+  loadClassementNational();
+  loadClassementRegions();
+});
+
+document.getElementById('btn-classement-back').addEventListener('click', () => {
+  showScreen('input');
+});
+
+function setActiveTriButton() {
+  document.querySelectorAll('.classement-tri-btn').forEach((b) => {
+    const active = b.dataset.tri === classementTri;
+    b.style.background = active ? '#2b3a4a' : '';
+    b.style.color = active ? '#fff' : '';
+    b.style.borderColor = active ? '#2b3a4a' : '';
+  });
+}
+
+document.querySelectorAll('.classement-tri-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    classementTri = btn.dataset.tri;
+    setActiveTriButton();
+    loadClassementNational();
+  });
+});
+setActiveTriButton();
+
+async function loadClassementCoverage() {
+  const el = document.getElementById('classement-coverage');
+  try {
+    const res = await fetch('/api/classement/coverage');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
+    const date = data.plus_ancien_calcul ? fmtDate(data.plus_ancien_calcul) : null;
+    el.textContent = `${data.communes_calculees} commune(s) calculée(s)` +
+      (data.communes_en_echec ? `, ${data.communes_en_echec} en échec` : '') +
+      (date ? ` — plus ancien calcul : ${date}` : '');
+  } catch (err) {
+    el.textContent = `Couverture indisponible : ${err.message}`;
+  }
+}
+
+async function loadClassementNational() {
+  const listEl = document.getElementById('classement-national-list');
+  listEl.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f; padding:16px;">Chargement…</p>';
+  try {
+    const res = await fetch(`/api/classement/national?tri=${classementTri}&limit=20`);
+    const rows = await res.json();
+    if (!res.ok) throw new Error(rows.error || `Erreur ${res.status}`);
+    if (!rows.length) {
+      listEl.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f; padding:16px;">Aucune commune calculée pour l\'instant — lancez scripts/compute_rankings.py.</p>';
+      return;
+    }
+    listEl.innerHTML = rows.map((c, i) => `
+      <div class="classement-row" data-code="${c.code_insee}" style="display:flex; align-items:center; gap:14px; padding:12px 18px; border-top:${i === 0 ? 'none' : '1px solid #eceae4'}; cursor:pointer;">
+        <span class="mono" style="font-size:11px; color:#9a9b9f; width:24px; flex:none;">${i + 1}</span>
+        <span style="flex:1; font-size:14px; font-weight:600;">${escapeHtml(c.nom)}</span>
+        <span class="mono" style="font-size:11.5px; color:#9a9b9f;">${escapeHtml(c.departement || '')}</span>
+        <span style="width:70px; text-align:right;">${scoreCellHtml(c.global_score)}</span>
+        <span style="width:100px; text-align:right;">${verdictBadgeHtml(c.verdict)}</span>
+      </div>
+    `).join('');
+    listEl.querySelectorAll('.classement-row').forEach((row) => {
+      row.addEventListener('mouseenter', () => { row.style.background = '#f2f1ec'; });
+      row.addEventListener('mouseleave', () => { row.style.background = ''; });
+      row.addEventListener('click', () => openClassementCommune(row.dataset.code));
+    });
+  } catch (err) {
+    listEl.innerHTML = `<p class="mono" style="font-size:12px; color:#8f3826; padding:16px;">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+function renderBreadcrumb() {
+  document.getElementById('classement-breadcrumb').innerHTML = classementBreadcrumbStack.map((crumb, i) => {
+    const isLast = i === classementBreadcrumbStack.length - 1;
+    const label = escapeHtml(crumb.label);
+    return isLast
+      ? `<span style="color:#1c1d21;">${label}</span>`
+      : `<button class="classement-crumb mono" data-idx="${i}" style="background:none; border:none; padding:0; color:#2b3a4a; text-decoration:underline; cursor:pointer; font-size:11.5px;">${label}</button>`;
+  }).join(' <span style="color:#d8d7d2;">/</span> ');
+  document.querySelectorAll('.classement-crumb').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.idx);
+      classementBreadcrumbStack = classementBreadcrumbStack.slice(0, idx + 1);
+      classementBreadcrumbStack[idx].render();
+    });
+  });
+}
+
+function summaryCardsHtml(rows, { nameKey, onClickAttr }) {
+  if (!rows.length) {
+    return '<p class="mono" style="font-size:12px; color:#9a9b9f; padding:16px 0;">Aucune donnée calculée pour l\'instant à ce niveau.</p>';
+  }
+  return `<div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:10px;">${rows.map((r) => `
+    <button class="classement-card" ${onClickAttr(r)} style="text-align:left; background:#fff; border:1px solid #e2e1db; padding:14px 16px; cursor:pointer; font-family:inherit;">
+      <div style="font-size:13.5px; font-weight:600; margin-bottom:8px;">${escapeHtml(r[nameKey])}</div>
+      <div style="display:flex; align-items:baseline; justify-content:space-between;">
+        ${scoreCellHtml(r.score_moyen)}
+        <span class="mono" style="font-size:10.5px; color:#9a9b9f;">${r.nb_communes} commune${r.nb_communes > 1 ? 's' : ''}</span>
+      </div>
+    </button>
+  `).join('')}</div>`;
+}
+
+async function loadClassementRegions() {
+  classementBreadcrumbStack = [{ label: 'France', render: () => loadClassementRegions() }];
+  renderBreadcrumb();
+  const el = document.getElementById('classement-drilldown');
+  el.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f;">Chargement…</p>';
+  try {
+    const res = await fetch('/api/classement/regions');
+    const rows = await res.json();
+    if (!res.ok) throw new Error(rows.error || `Erreur ${res.status}`);
+    el.innerHTML = summaryCardsHtml(rows, {
+      nameKey: 'region',
+      onClickAttr: (r) => `data-code="${r.code_region}" data-nom="${escapeHtml(r.region)}"`,
+    });
+    el.querySelectorAll('.classement-card').forEach((card) => {
+      card.addEventListener('click', () => loadClassementDepartements(card.dataset.code, card.dataset.nom));
+    });
+  } catch (err) {
+    el.innerHTML = `<p class="mono" style="font-size:12px; color:#8f3826;">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function loadClassementDepartements(codeRegion, regionNom) {
+  classementBreadcrumbStack = [
+    { label: 'France', render: () => loadClassementRegions() },
+    { label: regionNom, render: () => loadClassementDepartements(codeRegion, regionNom) },
+  ];
+  renderBreadcrumb();
+  const el = document.getElementById('classement-drilldown');
+  el.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f;">Chargement…</p>';
+  try {
+    const res = await fetch(`/api/classement/departements?code_region=${encodeURIComponent(codeRegion)}`);
+    const rows = await res.json();
+    if (!res.ok) throw new Error(rows.error || `Erreur ${res.status}`);
+    el.innerHTML = summaryCardsHtml(rows, {
+      nameKey: 'departement',
+      onClickAttr: (r) => `data-code="${r.code_departement}" data-nom="${escapeHtml(r.departement)}"`,
+    });
+    el.querySelectorAll('.classement-card').forEach((card) => {
+      card.addEventListener('click', () => loadClassementCommunes(card.dataset.code, card.dataset.nom, regionNom, codeRegion));
+    });
+  } catch (err) {
+    el.innerHTML = `<p class="mono" style="font-size:12px; color:#8f3826;">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function loadClassementCommunes(codeDepartement, departementNom, regionNom, codeRegion) {
+  classementBreadcrumbStack = [
+    { label: 'France', render: () => loadClassementRegions() },
+    { label: regionNom, render: () => loadClassementDepartements(codeRegion, regionNom) },
+    { label: departementNom, render: () => loadClassementCommunes(codeDepartement, departementNom, regionNom, codeRegion) },
+  ];
+  renderBreadcrumb();
+  const el = document.getElementById('classement-drilldown');
+  el.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f;">Chargement…</p>';
+  try {
+    const res = await fetch(`/api/classement/communes?code_departement=${encodeURIComponent(codeDepartement)}&tri=${classementTri}`);
+    const rows = await res.json();
+    if (!res.ok) throw new Error(rows.error || `Erreur ${res.status}`);
+    if (!rows.length) {
+      el.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f;">Aucune commune calculée dans ce département.</p>';
+      return;
+    }
+    el.innerHTML = `<div style="border:1px solid #e2e1db; background:#fff;">${rows.map((c, i) => `
+      <div class="classement-row" data-code="${c.code_insee}" style="display:flex; align-items:center; gap:14px; padding:12px 18px; border-top:${i === 0 ? 'none' : '1px solid #eceae4'}; cursor:pointer;">
+        <span style="flex:1; font-size:14px; font-weight:600;">${escapeHtml(c.nom)}</span>
+        <span class="mono" style="font-size:11.5px; color:#9a9b9f;">${fmtPop(c.population)}</span>
+        <span style="width:70px; text-align:right;">${scoreCellHtml(c.global_score)}</span>
+        <span style="width:100px; text-align:right;">${verdictBadgeHtml(c.verdict)}</span>
+      </div>
+    `).join('')}</div>`;
+    el.querySelectorAll('.classement-row').forEach((row) => {
+      row.addEventListener('mouseenter', () => { row.style.background = '#f2f1ec'; });
+      row.addEventListener('mouseleave', () => { row.style.background = ''; });
+      row.addEventListener('click', () => openClassementCommune(row.dataset.code));
+    });
+  } catch (err) {
+    el.innerHTML = `<p class="mono" style="font-size:12px; color:#8f3826;">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function openClassementCommune(codeInsee) {
+  try {
+    const res = await fetch(`/api/classement/commune/${encodeURIComponent(codeInsee)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
+    lastReport = data;
+    lastHistory = null;
+    lastCompareTo = [];
+    resetEvolutionSection();
+    renderReport(data);
+    showScreen('report');
+  } catch (err) {
+    alert(`Impossible d'ouvrir ce rapport : ${err.message}`);
+  }
+}

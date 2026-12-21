@@ -27,6 +27,7 @@ from balise.pipeline import (
     run_history,
 )
 from balise.report.pdf import generate_pdf
+from balise.storage import rankings
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -188,6 +189,81 @@ def api_communes():
             for c in communes
         ]
     )
+
+
+def _order_param(req) -> str:
+    order = (req.args.get("tri") or "asc").strip().lower()
+    return "desc" if order == "desc" else "asc"
+
+
+# Le classement est calculé en masse par scripts/compute_rankings.py (un autre
+# processus) et publié dans son propre fichier : ici on ne fait que le lire, en
+# lecture seule et le temps d'une requête (rankings.open_published). Tant que
+# rien n'a été calculé, les listes sont simplement vides.
+
+
+@app.get("/api/classement/regions")
+def api_classement_regions():
+    """Classement agrégé par région, du score moyen le plus bas au plus haut."""
+    with rankings.open_published() as con:
+        return jsonify(rankings.query_regions_summary(con) if con else [])
+
+
+@app.get("/api/classement/departements")
+def api_classement_departements():
+    code_region = (request.args.get("code_region") or "").strip()
+    if not code_region:
+        return jsonify({"error": "Paramètre 'code_region' requis."}), 400
+    with rankings.open_published() as con:
+        return jsonify(rankings.query_departements_summary(con, code_region) if con else [])
+
+
+@app.get("/api/classement/communes")
+def api_classement_communes():
+    code_departement = (request.args.get("code_departement") or "").strip()
+    if not code_departement:
+        return jsonify({"error": "Paramètre 'code_departement' requis."}), 400
+    with rankings.open_published() as con:
+        if con is None:
+            return jsonify([])
+        return jsonify(rankings.query_communes_in_departement(con, code_departement, order=_order_param(request)))
+
+
+@app.get("/api/classement/national")
+def api_classement_national():
+    limit_raw = request.args.get("limit", "50")
+    try:
+        limit = max(1, min(500, int(limit_raw)))
+    except ValueError:
+        return jsonify({"error": "'limit' doit être un entier."}), 400
+    with rankings.open_published() as con:
+        if con is None:
+            return jsonify([])
+        return jsonify(rankings.query_national_ranking(con, order=_order_param(request), limit=limit))
+
+
+@app.get("/api/classement/coverage")
+def api_classement_coverage():
+    """Transparence sur la couverture du calcul en masse (communes calculées vs en échec) :
+    jamais caché, même logique que les avertissements de complétude DECP du rapport individuel."""
+    with rankings.open_published() as con:
+        if con is None:
+            return jsonify({"communes_calculees": 0, "communes_en_echec": 0, "plus_ancien_calcul": None})
+        return jsonify(rankings.get_ranking_coverage(con))
+
+
+@app.get("/api/classement/commune/<code_insee>")
+def api_classement_commune(code_insee: str):
+    """Rapport déjà calculé en masse pour une commune — instantané, pas de recalcul.
+
+    Pour une analyse rafraîchie ou une commune sous le seuil du classement,
+    utiliser GET /api/audit (recherche individuelle), qui recalcule en direct.
+    """
+    with rankings.open_published() as con:
+        audit = rankings.get_commune_ranking_audit(con, code_insee) if con else None
+    if audit is None:
+        return jsonify({"error": "Aucun classement calculé pour cette commune. Utilisez la recherche individuelle."}), 404
+    return jsonify(audit)
 
 
 if __name__ == "__main__":

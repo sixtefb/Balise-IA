@@ -283,18 +283,34 @@ def _peer_flag_share(peers: list[dict], flag_key: str) -> float | None:
     return sum(1 for v in known if v) / len(known)
 
 
+def _parse_revenu_tranche(raw_value) -> float | None:
+    """Tranche de revenu OFGL (0-5) sous forme numérique, ou None si absente/non communiquée.
+
+    Constaté en direct sur un lot réel de communes : le champ contient
+    parfois "n.c." (non communiqué) plutôt qu'un code de tranche ou une
+    valeur vide — une commune dont la donnée est juste absente, pas une
+    erreur à faire remonter.
+    """
+    if raw_value in (None, ""):
+        return None
+    try:
+        return float(raw_value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _build_context_info(commune_data: dict, peers: list[dict]) -> ContextInfo:
     peer_revenus = [
-        float(p["tranche_revenu"]) for p in peers if p.get("tranche_revenu") not in (None, "")
+        parsed for p in peers if (parsed := _parse_revenu_tranche(p.get("tranche_revenu"))) is not None
     ]
-    commune_revenu = commune_data.get("tranche_revenu")
+    commune_revenu = _parse_revenu_tranche(commune_data.get("tranche_revenu"))
 
     return ContextInfo(
         commune_touristique=commune_data.get("touristique"),
         commune_montagne=commune_data.get("montagne"),
         commune_rural=commune_data.get("rural"),
         commune_qpv=commune_data.get("qpv"),
-        commune_tranche_revenu=str(commune_revenu) if commune_revenu not in (None, "") else None,
+        commune_tranche_revenu=str(int(commune_revenu)) if commune_revenu is not None else None,
         peer_touristique_share=_peer_flag_share(peers, "touristique"),
         peer_montagne_share=_peer_flag_share(peers, "montagne"),
         peer_rural_share=_peer_flag_share(peers, "rural"),

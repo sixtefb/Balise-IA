@@ -54,10 +54,13 @@
 
 <!-- ============ SAISIE ============ -->
 <div id="screen-input" style="min-height:100vh; display:flex; flex-direction:column;">
-  <div style="display:flex; align-items:center; gap:11px; padding:22px 32px; border-bottom:1px solid #e2e1db;">
-    <div class="logo-diamond"></div>
-    <span style="font-size:16px; font-weight:700; letter-spacing:-0.01em;">Balise&nbsp;IA</span>
-    <span class="mono" style="font-size:11px; color:#9a9b9f; text-transform:uppercase; letter-spacing:0.08em; margin-left:2px;">dépenses publiques</span>
+  <div style="display:flex; align-items:center; justify-content:space-between; gap:11px; padding:22px 32px; border-bottom:1px solid #e2e1db;">
+    <div style="display:flex; align-items:center; gap:11px;">
+      <div class="logo-diamond"></div>
+      <span style="font-size:16px; font-weight:700; letter-spacing:-0.01em;">Balise&nbsp;IA</span>
+      <span class="mono" style="font-size:11px; color:#9a9b9f; text-transform:uppercase; letter-spacing:0.08em; margin-left:2px;">dépenses publiques</span>
+    </div>
+    <button type="button" id="btn-show-classement" class="btn-secondary" style="font-size:12.5px; padding:9px 14px;">Classement national →</button>
   </div>
 
   <div style="flex:1; display:flex; justify-content:center; padding:44px 24px;">
@@ -253,6 +256,43 @@
 
     <p class="mono" style="font-size:11px; line-height:1.6; color:#a8a9af; margin:24px 0 0; padding-top:20px; border-top:1px solid #e2e1db;">Sources&nbsp;: comptes individuels des communes (DGFiP/OFGL), marchés publics DECP, geo.api.gouv.fr. Ces écarts statistiques ne constituent pas, en eux-mêmes, la preuve d'une malversation : ce sont des pistes de vérification.</p>
     <p id="data-freshness" class="mono" style="font-size:10.5px; line-height:1.6; color:#c1c2c7; margin:6px 0 0;"></p>
+
+  </div>
+</div>
+
+<!-- ============ CLASSEMENT NATIONAL ============ -->
+<div id="screen-classement" class="hidden">
+  <div style="position:sticky; top:0; z-index:5; display:flex; align-items:center; justify-content:space-between; padding:14px 32px; background:#fff; border-bottom:1px solid #e2e1db;">
+    <div style="display:flex; align-items:center; gap:11px;">
+      <div class="logo-diamond" style="width:20px; height:20px;"></div>
+      <span style="font-size:15px; font-weight:700;">Balise&nbsp;IA</span>
+    </div>
+    <button id="btn-classement-back" class="btn-secondary">← Nouvelle analyse</button>
+  </div>
+
+  <div style="max-width:980px; margin:0 auto; padding:44px 32px 80px;">
+
+    <div style="padding-bottom:22px; border-bottom:1px solid #e2e1db; margin-bottom:28px;">
+      <div class="mono" style="font-size:11px; color:#8a8c94; text-transform:uppercase; letter-spacing:0.12em; margin-bottom:10px;">Calcul en masse</div>
+      <h1 style="font-size:32px; font-weight:700; letter-spacing:-0.02em; margin:0 0 10px;">Classement national</h1>
+      <p style="font-size:14.5px; line-height:1.6; color:#565861; margin:0 0 14px; max-width:680px;">Communes de plus de 10 000 habitants, calculées en masse avec la même méthode que l'analyse individuelle. Un écart par rapport au groupe de comparaison n'est pas, en lui-même, la preuve d'une malversation — ce sont des pistes de vérification.</p>
+      <p id="classement-coverage" class="mono" style="font-size:11px; color:#9a9b9f; margin:0;"></p>
+    </div>
+
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; margin-bottom:18px;">
+      <h2 style="font-size:17px; font-weight:700; margin:0;">Palmarès national</h2>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn-secondary classement-tri-btn" data-tri="asc" style="font-size:12px; padding:7px 12px;">Pires scores en tête</button>
+        <button type="button" class="btn-secondary classement-tri-btn" data-tri="desc" style="font-size:12px; padding:7px 12px;">Meilleurs scores en tête</button>
+      </div>
+    </div>
+    <div id="classement-national-list" style="border:1px solid #e2e1db; background:#fff;"></div>
+
+    <div style="margin:44px 0 18px;">
+      <h2 style="font-size:17px; font-weight:700; margin:0 0 6px;">Explorer par région</h2>
+      <p class="mono" style="font-size:11.5px; color:#9a9b9f; margin:0;" id="classement-breadcrumb">France</p>
+    </div>
+    <div id="classement-drilldown"></div>
 
   </div>
 </div>

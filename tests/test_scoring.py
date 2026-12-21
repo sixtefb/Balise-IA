@@ -311,6 +311,21 @@ def test_build_context_info_handles_missing_fields():
     assert context.peer_revenu_median is None
 
 
+def test_build_context_info_handles_non_numeric_revenu():
+    # Constaté en direct sur data.ofgl.fr : le champ peut valoir "n.c."
+    # (non communiqué) au lieu d'un code de tranche ou d'une valeur vide.
+    commune_data = {"tranche_revenu": "n.c."}
+    peers = [
+        {"tranche_revenu": "n.c."},
+        {"tranche_revenu": "2"},
+        {"tranche_revenu": "4"},
+    ]
+    context = scoring._build_context_info(commune_data, peers)
+
+    assert context.commune_tranche_revenu is None
+    assert context.peer_revenu_median == pytest.approx(3.0)
+
+
 def test_score_commune_populates_context(mocked_sources):
     # PEERS/COMMUNE_DATA (fixture mocked_sources) n'ont pas ces champs :
     # context doit rester présent mais avec des valeurs None, pas planter.
