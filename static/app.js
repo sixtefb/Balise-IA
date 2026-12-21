@@ -286,7 +286,9 @@ function renderReport(data) {
   const peerBtn = document.getElementById('btn-peer-list');
   peerBtn.textContent = data.custom_peer_group
     ? `${data.peer_group_size} commune${data.peer_group_size > 1 ? 's' : ''} choisie${data.peer_group_size > 1 ? 's' : ''}${data.exercice ? ' (exercice ' + data.exercice + ')' : ''}`
-    : `${data.peer_group_size} communes de la même strate — ${data.strate_label}${commune.region ? ', ' + commune.region : ''}${data.exercice ? ' (exercice ' + data.exercice + ')' : ''}`;
+    // Groupe de comparaison NATIONAL (toutes régions) : ne pas accoler la
+    // région de la commune, qui laissait croire à un groupe régional.
+    : `${data.peer_group_size} communes de la même strate en France — ${data.strate_label}${data.exercice ? ' (exercice ' + data.exercice + ')' : ''}`;
   const peerNoteEl = document.getElementById('peer-group-note');
   const activeNote = data.custom_compare_note || data.peer_group_note;
   if (activeNote) {

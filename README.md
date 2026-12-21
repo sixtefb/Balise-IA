@@ -300,6 +300,7 @@ ouvre ce rapport stocké, identique au rapport individuel.
 python scripts/compute_rankings.py --code-departement 27 --limit 5  # test rapide
 python scripts/compute_rankings.py                                 # France entière, >= 10 000 hab.
 python scripts/compute_rankings.py --min-population 20000          # autre seuil
+python scripts/compute_rankings.py --resume                        # reprendre un calcul interrompu
 ```
 
 Comptez ~2 min de démarrage à froid (fetch national DECP "Entretien", une
@@ -391,7 +392,8 @@ Points d'attention :
   `nohup python scripts/compute_rankings.py > /var/data/rankings.log 2>&1 &`
   puis `tail -f /var/data/rankings.log` pour suivre. Un redéploiement ou
   redémarrage du service interrompt le calcul (les communes déjà publiées
-  sont conservées ; relancer pour compléter).
+  sont conservées ; relancer avec `--resume` pour ne calculer que les
+  communes manquantes).
 - **Si le service a été créé via "New +" -> "Web Service"** (pas
   "Blueprint") : `render.yaml` n'est pas lu automatiquement, il faut
   configurer à la main dans Settings :
