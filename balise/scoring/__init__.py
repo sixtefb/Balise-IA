@@ -6,15 +6,25 @@
   nationale le groupe est déjà largement > `ScoringThresholds.min_peer_group_size`
   en pratique (voir `CommuneScoreCard.peer_group_size`, exposé pour que
   l'appelant puisse alerter si ce n'était pas le cas).
-- `score_commune` : calcule, pour chaque poste de dépense configuré, le
-  z-score de la commune par rapport à son groupe de comparaison (en
-  €/habitant), et un score global 0-100 dérivé de la moyenne de ces z-scores.
-  6 postes au total : les 5 agrégats OFGL (`settings.spending_items`) plus
-  un poste "entretien" (voirie, espaces verts, bâtiments, nettoyage)
-  reconstruit depuis les marchés publics DECP, faute de ligne "entretien"
-  séparée dans les agrégats OFGL (voir `balise.ingestion.decp.get_maintenance_spending_by_commune`
-  pour la limite méthodologique : cumul de marchés notifiés, pas une
-  dépense annuelle).
+- `score_commune` : score global 0-100 = moyenne pondérée de deux
+  sous-scores (poids : `settings.financial_health.weight`) :
+  1. "niveau de dépense" : pour chacun des 6 postes OFGL
+     (`settings.spending_items`), z-score de la commune vs son groupe de
+     comparaison (en €/habitant), converti en note 0-100 ; moyenne des notes ;
+  2. "santé financière" (`FinancialHealth`) : taux d'épargne brute (comparé
+     aux pairs) et capacité de désendettement (échelle absolue ancrée sur le
+     plafond national de référence de 12 ans).
+  Sans le second, une commune qui dépense beaucoup parce qu'elle en a
+  largement les moyens (ex. forte base fiscale industrielle) était classée
+  comme une commune qui dépense trop et s'endette.
+
+  Le poste "entretien" (voirie, espaces verts, bâtiments, nettoyage),
+  reconstruit depuis les marchés publics DECP, reste calculé et affiché
+  mais N'ENTRE PAS dans le score (`SpendingItemScore.in_score=False`) :
+  donnée absente pour plus de la moitié des communes, et montants DECP
+  déclarés souvent égaux au plafond d'un accord-cadre, voire erronés (un
+  marché de 40 milliards d'euros constaté à Nice). Voir
+  `balise.ingestion.decp.get_maintenance_spending_by_commune`.
 
 Hypothèse simplificatrice assumée : pour chaque poste de dépense, dépenser
 moins que le groupe de comparaison est considéré "efficient" et dépenser
@@ -26,7 +36,7 @@ d'équipement) plutôt qu'une efficience réelle - à affiner si besoin.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from statistics import mean, median, pstdev
 
 from balise.config import SETTINGS, Settings
@@ -56,6 +66,41 @@ class SpendingItemScore:
     delta_pct: float | None  # (commune - médiane pairs) / médiane pairs
     qualification: str  # "efficient" | "conforme" | "a_surveiller" | "alerte" | "donnee_absente"
     item_score: int | None  # 0-100, None si donnee_absente
+    in_score: bool = True  # False : poste affiché à titre informatif, hors score (poste "entretien")
+
+
+@dataclass(frozen=True)
+class FinancialHealth:
+    """Santé financière de la commune : sa capacité à financer ses dépenses.
+
+    - Taux d'épargne brute = épargne brute / recettes de fonctionnement : la
+      part des recettes courantes qui reste une fois les dépenses courantes
+      payées (pour rembourser la dette et investir). Comparé aux pairs
+      (z-score inversé : plus d'épargne = meilleure note).
+    - Capacité de désendettement = encours de dette / épargne brute : le
+      nombre d'années d'épargne qu'il faudrait pour rembourser toute la
+      dette. Note absolue : 0 an -> 100, plafond national de référence
+      (12 ans) ou plus -> 0. Épargne brute nulle ou négative avec de la
+      dette -> 0 (la commune ne dégage aucune ressource pour rembourser).
+
+    Tous les montants viennent tels quels des agrégats OFGL ("Epargne
+    brute", "Recettes de fonctionnement", "Encours de dette").
+    """
+
+    epargne_brute_par_habitant: float | None
+    recettes_fonctionnement_par_habitant: float | None
+    encours_dette_par_habitant: float | None
+    taux_epargne_brute: float | None  # fraction (0.12 = 12 %)
+    peer_taux_epargne_values: tuple[float, ...]
+    peer_taux_epargne_median: float | None
+    taux_epargne_qualification: str
+    taux_epargne_note: int | None
+    capacite_desendettement_annees: float | None  # None si épargne brute <= 0 ou donnée absente
+    peer_capacite_desendettement_median: float | None
+    desendettement_qualification: str
+    desendettement_note: int | None
+    epargne_brute_negative: bool
+    score: int | None  # moyenne des notes disponibles, None si aucune
 
 
 @dataclass(frozen=True)
@@ -113,6 +158,8 @@ class CommuneScoreCard:
     custom_peer_group: bool = False  # groupe choisi manuellement (score_commune_custom), pas la strate automatique
     custom_peer_unavailable: tuple[str, ...] = ()  # code_insee demandés mais sans donnée OFGL pour l'exercice
     context: ContextInfo | None = None
+    spending_score: int | None = None  # sous-score "niveau de dépense" (postes in_score)
+    health: FinancialHealth | None = None  # sous-score "santé financière"
 
 
 def _qualify(z_score: float, thresholds=SETTINGS.scoring) -> str:
@@ -210,7 +257,90 @@ def _maintenance_item_score(
         if peer_total is not None and peer_population:
             peer_values.append(peer_total / peer_population)
 
-    return _build_item_score(MAINTENANCE_ITEM_KEY, MAINTENANCE_ITEM_LABEL, commune_value, peer_values, settings)
+    item = _build_item_score(MAINTENANCE_ITEM_KEY, MAINTENANCE_ITEM_LABEL, commune_value, peer_values, settings)
+    return replace(item, in_score=False)
+
+
+def _taux_epargne(data: dict) -> float | None:
+    epargne, recettes = data.get("epargne_brute"), data.get("recettes_de_fonctionnement")
+    if epargne is None or recettes is None or recettes <= 0:
+        return None
+    return epargne / recettes
+
+
+def _capacite_desendettement(data: dict) -> float | None:
+    """Années (encours / épargne brute) ; 0 sans dette ; None si épargne <= 0 avec dette, ou donnée absente."""
+    encours, epargne = data.get("encours_de_dette"), data.get("epargne_brute")
+    if encours is None or epargne is None:
+        return None
+    if encours <= 0:
+        return 0.0
+    if epargne <= 0:
+        return None
+    return encours / epargne
+
+
+def _build_financial_health(commune_data: dict, peers: list[dict], settings: Settings) -> FinancialHealth:
+    cfg = settings.financial_health
+    population = commune_data.get("population")
+
+    def per_hab(key: str) -> float | None:
+        value = commune_data.get(key)
+        return value / population if value is not None and population else None
+
+    # Taux d'épargne brute, comparé aux pairs (plus d'épargne = mieux : z inversé).
+    taux = _taux_epargne(commune_data)
+    peer_taux = [t for p in peers if (t := _taux_epargne(p)) is not None]
+    taux_note: int | None = None
+    taux_qualification = "donnee_absente"
+    if taux is not None and len(peer_taux) >= 2:
+        sd = pstdev(peer_taux)
+        z = 0.0 if sd == 0 else (taux - mean(peer_taux)) / sd
+        taux_note = _item_score(-z)
+        taux_qualification = _qualify(-z, settings.scoring)
+
+    # Capacité de désendettement, échelle absolue (plafond national de référence).
+    encours, epargne = commune_data.get("encours_de_dette"), commune_data.get("epargne_brute")
+    epargne_negative = epargne is not None and epargne <= 0 and (encours or 0) > 0
+    annees = _capacite_desendettement(commune_data)
+    peer_annees = [a for p in peers if (a := _capacite_desendettement(p)) is not None]
+    dette_note: int | None = None
+    dette_qualification = "donnee_absente"
+    if epargne_negative:
+        dette_note, dette_qualification = 0, "alerte"
+    elif annees is not None:
+        dette_note = round(max(0.0, min(100.0, 100 * (1 - annees / cfg.debt_capacity_ceiling_years))))
+        if annees >= cfg.debt_capacity_ceiling_years:
+            dette_qualification = "alerte"
+        elif annees >= cfg.debt_capacity_watch_years:
+            dette_qualification = "a_surveiller"
+        else:
+            dette_qualification = "conforme"
+
+    notes = [n for n in (taux_note, dette_note) if n is not None]
+    return FinancialHealth(
+        epargne_brute_par_habitant=per_hab("epargne_brute"),
+        recettes_fonctionnement_par_habitant=per_hab("recettes_de_fonctionnement"),
+        encours_dette_par_habitant=per_hab("encours_de_dette"),
+        taux_epargne_brute=taux,
+        peer_taux_epargne_values=tuple(peer_taux),
+        peer_taux_epargne_median=median(peer_taux) if peer_taux else None,
+        taux_epargne_qualification=taux_qualification,
+        taux_epargne_note=taux_note,
+        capacite_desendettement_annees=annees,
+        peer_capacite_desendettement_median=median(peer_annees) if peer_annees else None,
+        desendettement_qualification=dette_qualification,
+        desendettement_note=dette_note,
+        epargne_brute_negative=epargne_negative,
+        score=round(mean(notes)) if notes else None,
+    )
+
+
+def _combine_scores(spending_score: int, health_score: int | None, settings: Settings) -> int:
+    if health_score is None:
+        return spending_score
+    w = settings.financial_health.weight
+    return round((1 - w) * spending_score + w * health_score)
 
 
 def build_peer_group(
@@ -348,8 +478,10 @@ def _build_score_card(
 
     items.append(_maintenance_item_score(code_insee, commune_data.get("population"), peers, settings))
 
-    scored = [it.item_score for it in items if it.item_score is not None]
-    global_score = round(mean(scored)) if scored else 50
+    scored = [it.item_score for it in items if it.in_score and it.item_score is not None]
+    spending_score = round(mean(scored)) if scored else 50
+    health = _build_financial_health(commune_data, peers, settings)
+    global_score = _combine_scores(spending_score, health.score, settings)
 
     peer_communes = tuple(
         sorted(
@@ -376,6 +508,8 @@ def _build_score_card(
         context=_build_context_info(commune_data, peers),
         custom_peer_group=custom_peer_group,
         custom_peer_unavailable=custom_peer_unavailable,
+        spending_score=spending_score,
+        health=health,
     )
 
 

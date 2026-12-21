@@ -40,7 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from balise.config import SETTINGS  # noqa: E402
+from balise.config import SETTINGS, ranking_exclusion_reason  # noqa: E402
 from balise.ingestion.insee import (  # noqa: E402
     CommuneAmbiguousError,
     CommuneNotFoundError,
@@ -61,7 +61,10 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="Reprendre un calcul interrompu : sauter les communes déjà présentes dans le classement (les échecs sont retentés).",
+        help=(
+            "Reprendre un calcul interrompu : sauter les communes déjà calculées avec la méthode actuelle "
+            "(les échecs et les communes calculées avec une ancienne méthode sont recalculés)."
+        ),
     )
     return parser.parse_args()
 
@@ -71,6 +74,10 @@ def _compute_one(con, commune: dict, exercice: int | None, settings) -> str:
     nom = commune.get("nom") or ""
     code_insee = commune.get("code") or ""
     code_postal = (commune.get("codesPostaux") or [None])[0]
+    reason = ranking_exclusion_reason(code_insee)
+    if reason:
+        rankings.record_ranking_exclusion(con, code_insee=code_insee, nom=nom, reason=reason)
+        return f"{nom} : HORS CLASSEMENT ({reason[:70]}...)"
     if not code_postal:
         rankings.record_ranking_error(con, code_insee=code_insee, nom=nom, code_postal=None, error="Aucun code postal connu")
         return f"{nom} : ÉCHEC (aucun code postal connu)"
@@ -99,8 +106,11 @@ def _compute_one(con, commune: dict, exercice: int | None, settings) -> str:
         global_score=card.global_score,
         verdict=card.verdict,
         audit=audit,
+        depenses_score=card.spending_score,
+        sante_score=card.health.score if card.health else None,
     )
-    return f"{nom} : {card.global_score}/100 ({card.verdict})"
+    sante = card.health.score if card.health and card.health.score is not None else "n/d"
+    return f"{nom} : {card.global_score}/100 ({card.verdict}) — dépenses {card.spending_score}, santé financière {sante}"
 
 
 def main() -> int:
@@ -115,6 +125,10 @@ def main() -> int:
             if args.code_departement:
                 communes = [c for c in communes if str(c.get("code")).startswith(args.code_departement)]
             con, build_path = rankings.start_build(SETTINGS)
+            # Publie tout de suite le schéma à jour : le site masque ainsi dès
+            # maintenant les résultats d'une ancienne méthode, au lieu de les
+            # afficher jusqu'au premier instantané.
+            rankings.publish(con, build_path, SETTINGS)
             if args.resume:
                 done = rankings.computed_codes(con)
                 before = len(communes)
@@ -125,10 +139,11 @@ def main() -> int:
             total = len(communes)
             print(f"[compute_rankings] {total} commune(s) à calculer.", flush=True)
             started = time.time()
-            failures = 0
+            failures = excluded = 0
             for i, commune in enumerate(communes, start=1):
                 line = _compute_one(con, commune, args.exercice, batch_settings)
                 failures += "ÉCHEC" in line
+                excluded += "HORS CLASSEMENT" in line
                 print(f"  [{i}/{total}] {line}", flush=True)
                 if i % args.publish_every == 0 and i < total:
                     rankings.publish(con, build_path, SETTINGS)
@@ -139,7 +154,7 @@ def main() -> int:
         return 1
 
     elapsed = time.time() - started
-    print(f"[compute_rankings] Terminé en {elapsed:.0f}s : {total - failures} commune(s) calculée(s), {failures} échec(s).")
+    print(f"[compute_rankings] Terminé en {elapsed:.0f}s : {total - failures - excluded} commune(s) calculée(s), {failures} échec(s), {excluded} hors classement.")
     return 0
 
 

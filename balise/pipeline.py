@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from balise.config import OFGL_REVENU_LABELS, OFGL_STRATE_LABELS, SETTINGS, Settings
+from balise.config import OFGL_REVENU_LABELS, OFGL_STRATE_LABELS, SETTINGS, Settings, ranking_exclusion_reason
 from balise.ingestion import decp, insee_demographie
 from balise.ingestion.decp import DecpError
 from balise.ingestion.insee import (
@@ -21,7 +21,13 @@ from balise.ingestion.insee import (
     resolve_commune,
 )
 from balise.models import CommuneIdentity
-from balise.scoring import CommuneScoreCard, ScoringError, score_commune, score_commune_custom
+from balise.scoring import (
+    CommuneScoreCard,
+    FinancialHealth,
+    ScoringError,
+    score_commune,
+    score_commune_custom,
+)
 
 __all__ = [
     "AuditError",
@@ -412,6 +418,8 @@ def run_history(
                 "exercice": exercice,
                 "global_score": card.global_score,
                 "verdict": card.verdict,
+                "depenses_score": card.spending_score,
+                "sante_financiere_score": card.health.score if card.health else None,
                 "peer_group_size": card.peer_group_size,
                 "categories": [
                     {
@@ -430,6 +438,28 @@ def run_history(
     return {
         "commune": {"nom": commune.nom, "code_insee": commune.code_insee},
         "years": points,
+    }
+
+
+def financial_health_to_dict(health: FinancialHealth | None) -> dict | None:
+    if health is None:
+        return None
+    return {
+        "score": health.score,
+        "epargne_brute_par_habitant": health.epargne_brute_par_habitant,
+        "recettes_fonctionnement_par_habitant": health.recettes_fonctionnement_par_habitant,
+        "encours_dette_par_habitant": health.encours_dette_par_habitant,
+        "taux_epargne_brute": health.taux_epargne_brute,
+        "peer_taux_epargne_median": health.peer_taux_epargne_median,
+        "peer_taux_epargne_values": list(health.peer_taux_epargne_values),
+        "taux_epargne_qualification": health.taux_epargne_qualification,
+        "taux_epargne_note": health.taux_epargne_note,
+        "capacite_desendettement_annees": health.capacite_desendettement_annees,
+        "peer_capacite_desendettement_median": health.peer_capacite_desendettement_median,
+        "desendettement_qualification": health.desendettement_qualification,
+        "desendettement_note": health.desendettement_note,
+        "epargne_brute_negative": health.epargne_brute_negative,
+        "plafond_desendettement_annees": SETTINGS.financial_health.debt_capacity_ceiling_years,
     }
 
 
@@ -457,7 +487,15 @@ def audit_to_dict(result: AuditResult) -> dict:
         "context_note": context_note(card),
         "custom_peer_group": card.custom_peer_group,
         "custom_compare_note": result.custom_compare_note,
-        "score": {"global": card.global_score, "verdict": card.verdict},
+        "score": {
+            "global": card.global_score,
+            "verdict": card.verdict,
+            "depenses": card.spending_score,
+            "sante_financiere": card.health.score if card.health else None,
+            "poids_sante_financiere": SETTINGS.financial_health.weight,
+        },
+        "sante_financiere": financial_health_to_dict(card.health),
+        "ranking_exclusion_note": ranking_exclusion_reason(commune.code_insee),
         "categories": [
             {
                 "key": it.key,
@@ -468,6 +506,7 @@ def audit_to_dict(result: AuditResult) -> dict:
                 "peer_count": it.peer_count,
                 "peer_values": list(it.peer_values),
                 "qualification": it.qualification,
+                "in_score": it.in_score,
             }
             for it in card.items
         ],

@@ -199,3 +199,61 @@ def test_build_lock_prevents_concurrent_builds(settings_with_tmp_cache):
     # Libéré à la sortie : un nouveau calcul peut démarrer.
     with rankings.build_lock(settings_with_tmp_cache):
         pass
+
+
+# ---- Version de méthode et exclusions ----
+
+
+def test_old_method_rows_are_hidden_and_recomputed_on_resume(settings_with_tmp_cache):
+    con, build_path = _build_con(settings_with_tmp_cache)
+    _ain(con, "00001", "Nouvelle", 42, "Vigilance")
+    _ain(con, "00002", "Ancienne", 10, "Alerte")
+    con.execute("UPDATE commune_rankings SET methode_version = 1 WHERE code_insee = '00002'")
+
+    assert rankings.computed_codes(con) == {"00001"}  # --resume recalculera "Ancienne"
+    assert [c["nom"] for c in rankings.query_national_ranking(con)] == ["Nouvelle"]
+    assert rankings.get_commune_ranking_audit(con, "00002") is None
+    coverage = rankings.get_ranking_coverage(con)
+    assert coverage["communes_calculees"] == 1
+    assert coverage["communes_ancienne_methode"] == 1
+
+
+def test_exclusion_removes_commune_from_ranking_and_lists_reason(settings_with_tmp_cache):
+    con, _ = _build_con(settings_with_tmp_cache)
+    _ain(con, "75056", "Paris", 5, "Alerte")
+    rankings.record_ranking_exclusion(con, code_insee="75056", nom="Paris", reason="Statut particulier")
+
+    assert rankings.query_national_ranking(con) == []
+    assert rankings.get_ranking_coverage(con)["communes_exclues"] == [
+        {"code_insee": "75056", "nom": "Paris", "raison": "Statut particulier"}
+    ]
+
+
+def test_error_removes_stale_result(settings_with_tmp_cache):
+    con, _ = _build_con(settings_with_tmp_cache)
+    _ain(con, "00001", "A", 42, "Vigilance")
+    rankings.record_ranking_error(con, code_insee="00001", nom="A", code_postal="00000", error="Aucune donnée OFGL")
+    assert rankings.query_national_ranking(con) == []
+    assert rankings.get_ranking_coverage(con)["communes_en_echec"] == 1
+
+
+def test_sub_scores_are_stored_and_listed(settings_with_tmp_cache):
+    con, _ = _build_con(settings_with_tmp_cache)
+    rankings.upsert_commune_ranking(
+        con, code_insee="00001", nom="A", code_postal="00000", code_departement="01", departement="Ain",
+        code_region="84", region="ARA", population=10_000.0, exercice=2024, strate_label="s",
+        peer_group_size=20, global_score=40, verdict="Alerte", audit={}, depenses_score=20, sante_score=60,
+    )
+    row = rankings.query_national_ranking(con)[0]
+    assert (row["depenses_score"], row["sante_score"]) == (20, 60)
+
+
+def test_open_published_ignores_file_from_previous_schema(settings_with_tmp_cache):
+    """Un fichier publié par l'ancienne version (sans version de méthode) n'est pas affiché."""
+    path = settings_with_tmp_cache.rankings_db_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    old = duckdb.connect(str(path))
+    old.execute("CREATE TABLE commune_rankings (code_insee VARCHAR, global_score INTEGER)")
+    old.close()
+    with rankings.open_published(settings_with_tmp_cache) as con:
+        assert con is None

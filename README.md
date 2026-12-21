@@ -114,7 +114,7 @@ Aucun calcul propre : le module met en forme le dict déjà produit par
 (donc le cache DuckDB existant, pas de nouveau fetch réseau).
 - 7 pages en pratique (limite visée : 10 max) : couverture (score, verdict,
   synthèse), méthodologie (calcul du z-score, seuils de qualification,
-  sources), vue d'ensemble des 7 postes, analyse détaillée des points de
+  sources), vue d'ensemble des postes, santé financière, analyse détaillée des points de
   vigilance (histogramme de distribution + position de la commune par
   poste en alerte/à surveiller), marchés publics notables, démographie,
   sources et limites méthodologiques.
@@ -158,7 +158,31 @@ décroissante), cliquer une commune remplit automatiquement le formulaire.
   Bretagne → Lorient (rapport généré avec succès).
 
 Contenu du rapport :
-- **Score global + 7 postes de dépense** comparés à la strate démographique
+- **Méthode du score (version 2)** : score global = 50 % **niveau de
+  dépense** (6 postes OFGL comparés aux pairs) + 50 % **santé financière**
+  (`balise.scoring.FinancialHealth`, poids réglable dans
+  `balise.config.FinancialHealthSettings`) :
+  - *taux d'épargne brute* = épargne brute / recettes de fonctionnement,
+    comparé aux pairs (plus d'épargne = meilleure note) ;
+  - *capacité de désendettement* = encours de dette / épargne brute, en
+    années, sur une échelle absolue : 0 an = 100, plafond national de
+    référence de 12 ans (loi n° 2018-32, art. 29) ou plus = 0 ; épargne
+    brute nulle ou négative avec de la dette = 0.
+
+  Pourquoi : la version 1 ne mesurait que « dépense plus que ses pairs ».
+  Le calcul national complet a montré que le bas du classement était alors
+  occupé par des communes très riches (Gravelines, Fos-sur-Mer, La Hague :
+  forte base fiscale industrielle, finances excellentes) et touristiques —
+  « dépense beaucoup » n'est pas « mal gérée » quand les recettes suivent.
+  Gravelines passe ainsi de 3 à 42/100 (dépenses 3, santé financière 82).
+  Tous les montants restent ceux de la source OFGL, sans modification.
+- **Poste Entretien hors score** : toujours affiché, mais à titre
+  informatif (`SpendingItemScore.in_score=False`). Donnée absente pour 55 %
+  des communes ≥ 10 000 hab., et montants DECP déclarés souvent égaux au
+  plafond d'un accord-cadre, voire erronés (40 milliards d'euros déclarés
+  pour un marché de sécurité événementielle à Nice) : il plaçait Nice parmi
+  les 20 pires communes à cause d'une erreur de saisie.
+- **Score global + postes de dépense** comparés à la strate démographique
   (z-score, écart en %), chacun avec un **histogramme de distribution du
   groupe de pairs** (pas juste une barre d'écart : la forme de la
   distribution — étalée, resserrée, avec valeurs extrêmes — est visible, et
@@ -302,6 +326,18 @@ python scripts/compute_rankings.py                                 # France enti
 python scripts/compute_rankings.py --min-population 20000          # autre seuil
 python scripts/compute_rankings.py --resume                        # reprendre un calcul interrompu
 ```
+
+**Hors classement** (`balise.config.ranking_exclusion_reason`, raison
+affichée sur la page du classement et dans le rapport individuel, qui reste
+disponible) : Paris, collectivité à statut particulier qui exerce aussi les
+compétences d'un département (RSA, aide sociale à l'enfance...), et les
+collectivités d'outre-mer à statut propre absentes des comptes communaux
+OFGL (Polynésie, Nouvelle-Calédonie, Saint-Barthélemy, Saint-Martin...).
+
+**Version de méthode** (`rankings.METHOD_VERSION`) : chaque ligne du
+classement mémorise la méthode avec laquelle elle a été calculée. Après un
+changement de méthode, le site n'affiche que les communes recalculées
+(jamais un mélange des deux méthodes), et `--resume` recalcule les autres.
 
 Comptez ~2 min de démarrage à froid (fetch national DECP "Entretien", une
 fois) puis quelques secondes par commune — de l'ordre de 1 à 3 h pour la

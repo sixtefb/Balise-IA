@@ -126,15 +126,13 @@ class OfglApiSettings:
     request_timeout_seconds: float = 30.0
     max_retries: int = 3
     retry_backoff_seconds: float = 1.0
-    # Doit rester nettement au-dessus de (nb de communes de la strate la
-    # plus peuplée x nb d'agrégats dans settings.spending_items) : un
-    # plafond trop juste tronque silencieusement le groupe de comparaison
-    # de façon inégale selon les postes (constaté en direct en passant de 5
-    # à 6 postes : 2000 suffisait tout juste à 5, une requête à 6 agrégats
-    # dépassait déjà 2000 lignes et coupait le groupe de façon incohérente
-    # d'un poste à l'autre - 245 à 360 communes selon le poste au lieu de
-    # 360 partout). Ajouter un poste OFGL doit rester une simple entrée de
-    # config, jamais un ajustement manuel de ce plafond.
+    # Plafond par requête. Le groupe de comparaison est récupéré avec UNE
+    # requête PAR agrégat (voir ofgl.get_peer_group_financial_data) : le
+    # volume d'une requête = nb de communes de la strate, quel que soit le
+    # nombre d'agrégats. Auparavant tous les agrégats partaient dans une
+    # seule requête, et la strate "5 000 à 9 999 habitants" (1 217 communes
+    # x 6 agrégats = 7 302 lignes) était tronquée à 6 000 : 0 pair sur
+    # "Frais de personnel" constaté en direct (Feyzin, La Farlède).
     max_records_per_query: int = 6_000
 
 
@@ -216,6 +214,11 @@ OFGL_AGGREGATE_ALIASES: dict[str, tuple[str, ...]] = {
     "depenses_d_equipement": ("depenses d'equipement", "depenses d equipement"),
     "encours_de_dette": ("encours de dette", "encours de la dette", "encours de dette au 31/12"),
     "subventions_associations": ("subventions aux personnes de droit prive",),
+    # Santé financière (balise.scoring.FinancialHealth) : pas des postes de
+    # dépense, mais les deux agrégats nécessaires au taux d'épargne brute et
+    # à la capacité de désendettement. Libellés exacts constatés par appel réel.
+    "epargne_brute": ("epargne brute",),
+    "recettes_de_fonctionnement": ("recettes de fonctionnement",),
 }
 
 # Libellés exacts (accents/casse d'origine) des agrégats OFGL, confirmés par
@@ -231,6 +234,8 @@ OFGL_AGGREGATE_QUERY_LABELS: dict[str, str] = {
     "depenses_d_equipement": "Dépenses d'équipement",
     "encours_de_dette": "Encours de dette",
     "subventions_associations": "Subventions aux personnes de droit privé",
+    "epargne_brute": "Epargne brute",
+    "recettes_de_fonctionnement": "Recettes de fonctionnement",
 }
 
 # Signification des codes "tranche_population" (champ `strate` résolu) du
@@ -346,6 +351,64 @@ DEFAULT_MAINTENANCE_CPV_CODES: tuple[CpvCode, ...] = (
 
 
 @dataclass(frozen=True)
+class FinancialHealthSettings:
+    """Sous-score "santé financière" (balise.scoring.FinancialHealth).
+
+    Le score global = moyenne (pondérée par `weight`) de deux sous-scores :
+    - "niveau de dépense" : les 6 postes OFGL comparés aux pairs ;
+    - "santé financière" : taux d'épargne brute (comparé aux pairs) et
+      capacité de désendettement (sur une échelle absolue, voir ci-dessous).
+    Ainsi une commune qui dépense beaucoup MAIS en a les moyens (recettes
+    élevées, épargne confortable, dette soutenable) n'est plus classée comme
+    une commune qui dépense beaucoup et s'endette.
+    """
+
+    # Poids du sous-score santé financière dans le score global (0-1).
+    weight: float = 0.5
+    # Capacité de désendettement (encours de dette / épargne brute, en
+    # années) : plafond national de référence de 12 ans pour les communes de
+    # plus de 10 000 habitants (fourchette 11-13 ans, loi n° 2018-32 de
+    # programmation des finances publiques 2018-2022, art. 29). Note linéaire :
+    # 0 an -> 100, `debt_capacity_ceiling_years` ou plus -> 0.
+    debt_capacity_ceiling_years: float = 12.0
+    # Seuils de qualification affichés (années).
+    debt_capacity_watch_years: float = 8.0
+
+
+# Communes calculées individuellement mais exclues du classement national,
+# avec la raison affichée. Ne retire aucune donnée : le rapport individuel
+# reste disponible, il porte simplement cette mention.
+RANKING_EXCLUSIONS: dict[str, str] = {
+    "75056": (
+        "Paris est une collectivité à statut particulier qui exerce à la fois les compétences d'une "
+        "commune et d'un département (RSA, aide sociale à l'enfance, autonomie...) : son budget "
+        "n'est pas comparable à celui des autres communes."
+    ),
+}
+# Collectivités d'outre-mer à statut propre, hors du périmètre des comptes
+# communaux OFGL (Saint-Barthélemy, Saint-Martin, Saint-Pierre-et-Miquelon,
+# Wallis-et-Futuna, Polynésie française, Nouvelle-Calédonie) : préfixes de
+# code INSEE.
+RANKING_EXCLUDED_INSEE_PREFIXES: dict[str, str] = {
+    prefix: (
+        "Collectivité d'outre-mer à statut particulier : ses comptes ne figurent pas dans les "
+        "comptes communaux publiés par l'OFGL."
+    )
+    for prefix in ("975", "977", "978", "986", "987", "988")
+}
+
+
+def ranking_exclusion_reason(code_insee: str) -> str | None:
+    """Raison d'exclusion du classement national, ou None si la commune y figure."""
+    if code_insee in RANKING_EXCLUSIONS:
+        return RANKING_EXCLUSIONS[code_insee]
+    for prefix, reason in RANKING_EXCLUDED_INSEE_PREFIXES.items():
+        if code_insee.startswith(prefix):
+            return reason
+    return None
+
+
+@dataclass(frozen=True)
 class Settings:
     cache_db_path: Path = DEFAULT_CACHE_DB_PATH
     batch_cache_db_path: Path = DEFAULT_BATCH_CACHE_DB_PATH
@@ -356,6 +419,7 @@ class Settings:
     decp: DecpApiSettings = field(default_factory=DecpApiSettings)
     strates: tuple[StrateThreshold, ...] = DEFAULT_STRATES
     scoring: ScoringThresholds = field(default_factory=ScoringThresholds)
+    financial_health: FinancialHealthSettings = field(default_factory=FinancialHealthSettings)
     spending_items: tuple[SpendingItem, ...] = DEFAULT_SPENDING_ITEMS
     cpv_codes: tuple[CpvCode, ...] = DEFAULT_CPV_CODES
     maintenance_cpv_codes: tuple[CpvCode, ...] = DEFAULT_MAINTENANCE_CPV_CODES

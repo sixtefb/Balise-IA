@@ -181,7 +181,9 @@ def generate_pdf(audit: dict, generated_on: date | None = None) -> bytes:
     _cover_page(pdf, audit, generated_on)
     _methodology_page(pdf, audit)
     _overview_page(pdf, audit)
-    _weakness_pages(pdf, categories)
+    if audit.get("sante_financiere"):
+        _health_page(pdf, audit["sante_financiere"])
+    _weakness_pages(pdf, [c for c in categories if c.get("in_score", True)])
     if audit.get("marches_notables"):
         _markets_page(pdf, audit["marches_notables"])
     if audit.get("demographie") and audit["demographie"].get("brackets"):
@@ -272,7 +274,21 @@ def _cover_page(pdf: _ReportPDF, audit: dict, generated_on: date) -> None:
         if audit.get("custom_peer_group")
         else f"vs {peer_group_size} communes de la strate\n{audit.get('strate_label', '')}"
     )
-    pdf.multi_cell(70, 4.8, subtitle)
+    pdf.multi_cell(62, 4.8, subtitle)
+
+    if score.get("depenses") is not None:
+        sub_x = PAGE_W - MARGIN - 44
+        sante = score.get("sante_financiere")
+        for i, (label, value) in enumerate((("Niveau de dépense", score["depenses"]), ("Santé financière", sante))):
+            yy = gauge_cy - 14 + i * 14
+            pdf.set_xy(sub_x, yy)
+            pdf.set_font("Helvetica", "", 8)
+            pdf.set_text_color(*MUTED)
+            pdf.cell(50, 4, label.upper())
+            pdf.set_xy(sub_x, yy + 4)
+            pdf.set_font("Helvetica", "B", 13)
+            pdf.set_text_color(*INK)
+            pdf.cell(50, 6, f"{value} / 100" if value is not None else "n/d")
 
     pdf.set_xy(MARGIN, 150)
     pdf.set_draw_color(*BORDER)
@@ -290,9 +306,12 @@ def _cover_page(pdf: _ReportPDF, audit: dict, generated_on: date) -> None:
         _draw_note_box(pdf, active_note)
     if audit.get("context_note"):
         _draw_note_box(pdf, audit["context_note"])
+    if audit.get("ranking_exclusion_note"):
+        _draw_note_box(pdf, "Hors classement national : " + audit["ranking_exclusion_note"])
 
-    vigilance = [c for c in audit["categories"] if c["qualification"] in ("alerte", "a_surveiller")]
-    efficient = [c for c in audit["categories"] if c["qualification"] == "efficient"]
+    scored = [c for c in audit["categories"] if c.get("in_score", True)]
+    vigilance = [c for c in scored if c["qualification"] in ("alerte", "a_surveiller")]
+    efficient = [c for c in scored if c["qualification"] == "efficient"]
     y = pdf.get_y() + 6
     col_w = (CONTENT_W - 8) / 2
     _mini_list(pdf, MARGIN, y, col_w, "Points de vigilance", vigilance, QUALIF_STYLE["alerte"]["color"])
@@ -333,7 +352,7 @@ def _draw_score_ring(pdf: _ReportPDF, cx: float, cy: float, r: float, score: int
 
 def _build_synthese(audit: dict) -> str:
     score = audit["score"]
-    categories = audit["categories"]
+    categories = [c for c in audit["categories"] if c.get("in_score", True)]
     vigilance = [c for c in categories if c["qualification"] in ("alerte", "a_surveiller")]
     efficient = [c for c in categories if c["qualification"] == "efficient"]
 
@@ -353,7 +372,31 @@ def _build_synthese(audit: dict) -> str:
     if efficient:
         labels = ", ".join(c["label"].lower() for c in efficient)
         text += f" À l'inverse, {labels} apparaissent maîtrisés."
+    health = audit.get("sante_financiere") or {}
+    if health.get("score") is not None:
+        taux, annees = _fmt_taux(health.get("taux_epargne_brute")), _fmt_annees(health.get("capacite_desendettement_annees"))
+        if health["score"] >= 70:
+            text += (
+                f" Sa santé financière est solide (taux d'épargne brute {taux}, dette remboursable en {annees}) : "
+                "la commune a les moyens de son niveau de dépense."
+            )
+        elif health["score"] < 45:
+            text += (
+                " Sa santé financière est dégradée : épargne brute nulle ou négative."
+                if health.get("epargne_brute_negative")
+                else f" Sa santé financière est dégradée (taux d'épargne brute {taux}, dette remboursable en {annees})."
+            )
     return text
+
+
+def _fmt_taux(v: float | None) -> str:
+    return "n/d" if v is None else f"{v * 100:.1f} %".replace(".", ",")
+
+
+def _fmt_annees(v: float | None) -> str:
+    if v is None:
+        return "n/d"
+    return f"{v:.1f} an{'s' if v >= 2 else ''}".replace(".", ",")
 
 
 def _methodology_page(pdf: _ReportPDF, audit: dict) -> None:
@@ -382,8 +425,22 @@ def _methodology_page(pdf: _ReportPDF, audit: dict) -> None:
     pdf.ln(2)
     pdf.body_text(
         "Chaque poste reçoit ensuite une note sur 100 (50 = dépense moyenne du groupe, note qui "
-        "diminue quand la dépense s'écarte au-dessus de la moyenne). Le score global est la moyenne "
-        "des notes obtenues sur les 7 postes."
+        "diminue quand la dépense s'écarte au-dessus de la moyenne). La moyenne des notes des 6 postes "
+        "OFGL donne le sous-score « niveau de dépense »."
+    )
+    pdf.ln(2)
+    pdf.body_text(
+        "Dépenser plus que ses voisines n'est pas en soi une mauvaise gestion si les recettes suivent. "
+        "Le sous-score « santé financière » repose sur deux indicateurs utilisés par les chambres "
+        "régionales des comptes : le taux d'épargne brute (épargne brute / recettes de fonctionnement, "
+        "comparé au groupe) et la capacité de désendettement (encours de dette / épargne brute, en "
+        "années : 0 an = 100, plafond national de référence de 12 ans ou plus = 0)."
+    )
+    pdf.ln(2)
+    pdf.body_text(
+        "Score global = moyenne des deux sous-scores (50 % / 50 %). Le poste « Entretien » (marchés "
+        "publics DECP) est affiché à titre d'information mais n'entre pas dans le score : donnée "
+        "absente pour plus de la moitié des communes et montants déclarés peu fiables."
     )
     pdf.ln(4)
 
@@ -423,7 +480,8 @@ def _methodology_page(pdf: _ReportPDF, audit: dict) -> None:
     sources = [
         ("Identité de la commune", "geo.api.gouv.fr (INSEE, Code Officiel Géographique)"),
         ("6 postes de dépense (fonctionnement, personnel, achats, équipement, dette, subventions)", "data.ofgl.fr - comptes individuels des communes (DGFiP/OFGL)"),
-        ("Entretien (voirie, espaces verts, bâtiments)", "data.economie.gouv.fr - marchés publics DECP, reconstruit faute de ligne dédiée dans OFGL"),
+        ("Santé financière (épargne brute, recettes de fonctionnement, encours de dette)", "data.ofgl.fr - comptes individuels des communes (DGFiP/OFGL)"),
+        ("Entretien (voirie, espaces verts, bâtiments) - informatif, hors score", "data.economie.gouv.fr - marchés publics DECP, reconstruit faute de ligne dédiée dans OFGL"),
         ("Démographie (contexte, hors score)", "api.insee.fr - recensement de la population"),
     ]
     for label, source in sources:
@@ -449,7 +507,7 @@ def _overview_page(pdf: _ReportPDF, audit: dict) -> None:
     categories = audit["categories"]
     pdf.add_page()
     pdf.section_title(
-        "Vue d'ensemble des 7 postes de dépense",
+        "Vue d'ensemble des postes de dépense",
         "Écart de la commune par rapport à la médiane de son groupe de pairs, en €/habitant.",
     )
 
@@ -464,13 +522,93 @@ def _overview_page(pdf: _ReportPDF, audit: dict) -> None:
         pdf.set_y(y + row_h)
 
 
+def _health_page(pdf: _ReportPDF, health: dict) -> None:
+    pdf.add_page()
+    pdf.section_title(
+        "Santé financière",
+        "La commune a-t-elle les moyens de ses dépenses ? Indicateurs issus des comptes OFGL.",
+    )
+    score = health.get("score")
+    pdf.body_text(
+        f"Sous-score santé financière : {score} / 100." if score is not None
+        else "Sous-score santé financière indisponible (données OFGL manquantes) : le score global repose "
+        "sur le seul niveau de dépense.",
+        size=10.5,
+    )
+    pdf.ln(3)
+
+    tq = QUALIF_STYLE.get(health.get("taux_epargne_qualification"), QUALIF_STYLE["conforme"])
+    y0 = pdf.get_y()
+    pdf.set_font("Helvetica", "B", 11.5)
+    pdf.set_text_color(*INK)
+    pdf.set_xy(MARGIN, y0)
+    pdf.cell(CONTENT_W - 40, 6, "Taux d'épargne brute", new_x=XPos.LMARGIN, new_y=YPos.TOP)
+    pdf.badge(MARGIN + CONTENT_W - 38, y0, _fmt_taux(health.get("taux_epargne_brute")), tq["color"], tq["bg"], w=38)
+    pdf.set_y(y0 + 8)
+    pdf.body_text(
+        "Part des recettes de fonctionnement qui reste une fois les dépenses courantes payées, pour "
+        f"rembourser la dette et investir. Médiane du groupe : {_fmt_taux(health.get('peer_taux_epargne_median'))}. "
+        f"Épargne brute : {_fmt_eur(health.get('epargne_brute_par_habitant'))}/hab pour "
+        f"{_fmt_eur(health.get('recettes_fonctionnement_par_habitant'))}/hab de recettes.",
+        size=9.5,
+    )
+    pdf.ln(1.5)
+    _draw_histogram(
+        pdf, MARGIN, pdf.get_y(), CONTENT_W, 22,
+        health.get("peer_taux_epargne_values"), health.get("taux_epargne_brute"), tq["bar"],
+    )
+    pdf.set_y(pdf.get_y() + 30)
+
+    dq = QUALIF_STYLE.get(health.get("desendettement_qualification"), QUALIF_STYLE["conforme"])
+    plafond = health.get("plafond_desendettement_annees") or 12
+    annees = health.get("capacite_desendettement_annees")
+    y0 = pdf.get_y()
+    pdf.set_font("Helvetica", "B", 11.5)
+    pdf.set_text_color(*INK)
+    pdf.set_xy(MARGIN, y0)
+    pdf.cell(CONTENT_W - 40, 6, "Capacité de désendettement", new_x=XPos.LMARGIN, new_y=YPos.TOP)
+    badge_text = "non soutenable" if health.get("epargne_brute_negative") else _fmt_annees(annees)
+    pdf.badge(MARGIN + CONTENT_W - 38, y0, badge_text, dq["color"], dq["bg"], w=38)
+    pdf.set_y(y0 + 8)
+    detail = (
+        "Épargne brute nulle ou négative : la commune ne dégage aucune ressource pour rembourser sa dette."
+        if health.get("epargne_brute_negative")
+        else f"Il faudrait {_fmt_annees(annees)} d'épargne brute pour rembourser toute la dette "
+        f"({_fmt_eur(health.get('encours_dette_par_habitant'))}/hab)."
+    )
+    pdf.body_text(
+        f"{detail} Médiane du groupe : {_fmt_annees(health.get('peer_capacite_desendettement_median'))}. "
+        f"Plafond national de référence : {plafond:g} ans pour les communes de plus de 10 000 habitants "
+        "(loi de programmation des finances publiques 2018-2022).",
+        size=9.5,
+    )
+    pdf.ln(2)
+    gauge_max = plafond * 2
+    value = gauge_max if health.get("epargne_brute_negative") else min(annees or 0, gauge_max)
+    gy = pdf.get_y()
+    pdf.set_fill_color(*BORDER_LIGHT)
+    pdf.rect(MARGIN, gy, CONTENT_W, 5, style="F")
+    pdf.set_fill_color(*dq["bar"])
+    pdf.rect(MARGIN, gy, CONTENT_W * value / gauge_max, 5, style="F")
+    pdf.set_draw_color(*INK)
+    pdf.set_line_width(0.6)
+    pdf.line(MARGIN + CONTENT_W / 2, gy - 1.5, MARGIN + CONTENT_W / 2, gy + 6.5)
+    pdf.set_font("Courier", "", 8)
+    pdf.set_text_color(*MUTED)
+    pdf.set_xy(MARGIN, gy + 7)
+    pdf.cell(CONTENT_W / 3, 4, "0 an")
+    pdf.cell(CONTENT_W / 3, 4, f"plafond {plafond:g} ans", align="C")
+    pdf.cell(CONTENT_W / 3, 4, f"{gauge_max:g} ans et +", align="R")
+
+
 def _draw_delta_row(pdf: _ReportPDF, x: float, y: float, w: float, cat: dict, max_abs_delta: float) -> None:
     qs = QUALIF_STYLE.get(cat["qualification"], QUALIF_STYLE["conforme"])
 
     pdf.set_font("Helvetica", "B", 9.5)
     pdf.set_text_color(*INK)
     pdf.set_xy(x, y)
-    pdf.cell(w - 60, 5, cat["label"], new_x=XPos.LMARGIN, new_y=YPos.TOP)
+    label = cat["label"] + ("  (hors score, informatif)" if not cat.get("in_score", True) else "")
+    pdf.cell(w - 60, 5, label, new_x=XPos.LMARGIN, new_y=YPos.TOP)
     pdf.badge(x + w - 58, y - 0.5, qs["text"], qs["color"], qs["bg"], w=34)
     pdf.set_font("Helvetica", "", 9)
     pdf.set_text_color(*MUTED_DARK)

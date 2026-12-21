@@ -326,21 +326,21 @@ def get_peer_group_financial_data(
     pour l'inclure dans la clause `where` envoyée à l'API.
 
     La requête est volontairement restreinte côté serveur (budget principal
-    uniquement, agrégats connus uniquement, exercice si fourni) : une
-    requête par strate seule renvoie des centaines de milliers de lignes à
-    l'échelle nationale (tous agrégats x tous exercices x tous budgets),
-    largement au-delà de `max_records_per_query`.
+    uniquement, exercice si fourni) et découpée en UNE requête PAR agrégat :
+    le volume de chaque requête est alors borné par le nombre de communes de
+    la strate, quel que soit le nombre d'agrégats suivis. Une requête unique
+    "agregat in (...)" dépassait `max_records_per_query` sur la strate
+    "5 000 à 9 999 habitants" (1 217 communes x 6 agrégats) et tronquait
+    silencieusement certains agrégats (0 pair sur les frais de personnel,
+    constaté en direct).
     """
     dataset_id = _dataset_id(dataset, settings)
-    agregat_values = ", ".join(f'"{label}"' for label in OFGL_AGGREGATE_QUERY_LABELS.values())
-    where = (
-        f'tranche_population="{strate_value}" '
-        f'and type_de_budget="{OFGL_BUDGET_PRINCIPAL_LABEL}" '
-        f"and agregat in ({agregat_values})"
-    )
+    base_where = f'tranche_population="{strate_value}" and type_de_budget="{OFGL_BUDGET_PRINCIPAL_LABEL}"'
     if exercice is not None:
-        where += f" and year(exer)={int(exercice)}"
-    records = _fetch_cached(dataset_id, where, settings)
+        base_where += f" and year(exer)={int(exercice)}"
+    records: list[dict] = []
+    for label in OFGL_AGGREGATE_QUERY_LABELS.values():
+        records.extend(_fetch_cached(dataset_id, f'{base_where} and agregat="{label}"', settings))
     by_commune = _pivot_records(records, exercice=exercice)
 
     peers = list(by_commune.values())

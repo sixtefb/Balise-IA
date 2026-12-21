@@ -332,3 +332,118 @@ def test_score_commune_populates_context(mocked_sources):
     card = scoring.score_commune("99999", exercice=2024)
     assert card.context is not None
     assert card.context.commune_touristique is None
+
+
+# ---- Poste "entretien" hors score ----
+
+
+def test_maintenance_item_is_displayed_but_not_scored(monkeypatch):
+    """Un montant DECP aberrant sur l'entretien ne doit pas bouger le score."""
+    monkeypatch.setattr(scoring.ofgl, "get_financial_data", lambda code_insee, exercice=None, settings=None: (
+        COMMUNE_DATA if code_insee == "99999" else None
+    ))
+    monkeypatch.setattr(scoring.ofgl, "get_peer_group_financial_data", lambda strate_value, **kwargs: list(PEERS))
+    baseline = dict(MAINTENANCE_TOTALS)
+    monkeypatch.setattr(scoring.decp, "get_maintenance_spending_by_commune", lambda settings=None: baseline)
+    card_normal = scoring.score_commune("99999", exercice=2024)
+
+    aberrant = {**MAINTENANCE_TOTALS, "99999": 40_000_000_000.0}  # 40 milliards (cas réel constaté)
+    monkeypatch.setattr(scoring.decp, "get_maintenance_spending_by_commune", lambda settings=None: aberrant)
+    card_aberrant = scoring.score_commune("99999", exercice=2024)
+
+    entretien = {it.key: it for it in card_aberrant.items}["entretien"]
+    assert entretien.in_score is False
+    assert entretien.qualification == "alerte"  # toujours affiché tel quel, jamais modifié
+    assert entretien.commune_par_habitant == pytest.approx(40_000_000.0)
+    assert card_aberrant.global_score == card_normal.global_score
+    assert card_aberrant.spending_score == card_normal.spending_score
+
+
+# ---- Santé financière ----
+
+
+def _with_health(data: dict, epargne: float | None, recettes: float | None) -> dict:
+    return {**data, "epargne_brute": epargne, "recettes_de_fonctionnement": recettes}
+
+
+# Pairs : taux d'épargne de 8 %, 10 %, 12 %, 14 %, 16 % (moyenne 12 %).
+PEERS_WITH_HEALTH = [_with_health(p, 80_000 + i * 20_000, 1_000_000) for i, p in enumerate(PEERS)]
+
+
+def _health_sources(monkeypatch, commune):
+    monkeypatch.setattr(scoring.ofgl, "get_financial_data", lambda code_insee, exercice=None, settings=None: (
+        commune if code_insee == "99999" else None
+    ))
+    monkeypatch.setattr(
+        scoring.ofgl, "get_peer_group_financial_data", lambda strate_value, **kwargs: list(PEERS_WITH_HEALTH)
+    )
+    monkeypatch.setattr(scoring.decp, "get_maintenance_spending_by_commune", lambda settings=None: dict(MAINTENANCE_TOTALS))
+
+
+def test_financial_health_indicators(monkeypatch):
+    # Épargne 160 000 / recettes 1 000 000 = 16 % ; dette 1 600 000 / 160 000 = 10 ans.
+    _health_sources(monkeypatch, _with_health(COMMUNE_DATA, 160_000, 1_000_000))
+    health = scoring.score_commune("99999", exercice=2024).health
+
+    assert health.taux_epargne_brute == pytest.approx(0.16)
+    assert health.peer_taux_epargne_median == pytest.approx(0.12)
+    assert health.taux_epargne_note > 50  # plus d'épargne que les pairs = mieux
+    assert health.capacite_desendettement_annees == pytest.approx(10.0)
+    assert health.desendettement_note == round(100 * (1 - 10 / 12))
+    assert health.desendettement_qualification == "a_surveiller"  # entre 8 et 12 ans
+    assert health.score == round((health.taux_epargne_note + health.desendettement_note) / 2)
+
+
+def test_debt_capacity_beyond_national_ceiling_is_alert(monkeypatch):
+    # Dette 1 600 000 / épargne 100 000 = 16 ans > plafond de 12 ans.
+    _health_sources(monkeypatch, _with_health(COMMUNE_DATA, 100_000, 1_000_000))
+    health = scoring.score_commune("99999", exercice=2024).health
+    assert health.capacite_desendettement_annees == pytest.approx(16.0)
+    assert health.desendettement_note == 0
+    assert health.desendettement_qualification == "alerte"
+
+
+def test_negative_savings_with_debt_scores_zero(monkeypatch):
+    _health_sources(monkeypatch, _with_health(COMMUNE_DATA, -50_000, 1_000_000))
+    health = scoring.score_commune("99999", exercice=2024).health
+    assert health.epargne_brute_negative is True
+    assert health.capacite_desendettement_annees is None
+    assert health.desendettement_note == 0
+    assert health.desendettement_qualification == "alerte"
+
+
+def test_no_debt_scores_full_marks_on_debt_capacity(monkeypatch):
+    _health_sources(monkeypatch, _with_health({**COMMUNE_DATA, "encours_de_dette": 0.0}, 120_000, 1_000_000))
+    health = scoring.score_commune("99999", exercice=2024).health
+    assert health.capacite_desendettement_annees == 0.0
+    assert health.desendettement_note == 100
+
+
+def test_global_score_combines_spending_and_health(monkeypatch):
+    _health_sources(monkeypatch, _with_health(COMMUNE_DATA, 160_000, 1_000_000))
+    card = scoring.score_commune("99999", exercice=2024)
+    assert card.global_score == round(0.5 * card.spending_score + 0.5 * card.health.score)
+
+
+def test_wealthy_big_spender_is_not_ranked_like_an_indebted_one(monkeypatch):
+    """Cas Gravelines : dépense beaucoup mais en a largement les moyens."""
+    big_spender = {
+        **COMMUNE_DATA,
+        "charges_de_fonctionnement": 2_000_000.0,
+        "charges_de_personnel": 1_300_000.0,
+        "encours_de_dette": 300_000.0,
+    }
+    _health_sources(monkeypatch, _with_health(big_spender, 600_000, 2_600_000))  # 23 % d'épargne, 0,5 an de dette
+    rich = scoring.score_commune("99999", exercice=2024)
+
+    _health_sources(monkeypatch, _with_health({**big_spender, "encours_de_dette": 3_000_000.0}, 20_000, 2_000_000))
+    indebted = scoring.score_commune("99999", exercice=2024)
+
+    assert rich.global_score > rich.spending_score
+    assert rich.global_score - indebted.global_score >= 25
+
+
+def test_global_score_falls_back_to_spending_when_health_unavailable(mocked_sources):
+    card = scoring.score_commune("99999", exercice=2024)  # COMMUNE_DATA n'a ni épargne ni recettes
+    assert card.health.score is None
+    assert card.global_score == card.spending_score

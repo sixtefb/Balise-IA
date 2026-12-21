@@ -248,7 +248,13 @@ def api_classement_coverage():
     jamais caché, même logique que les avertissements de complétude DECP du rapport individuel."""
     with rankings.open_published() as con:
         if con is None:
-            return jsonify({"communes_calculees": 0, "communes_en_echec": 0, "plus_ancien_calcul": None})
+            return jsonify({
+                "communes_calculees": 0,
+                "communes_en_echec": 0,
+                "communes_ancienne_methode": 0,
+                "communes_exclues": [],
+                "plus_ancien_calcul": None,
+            })
         return jsonify(rankings.get_ranking_coverage(con))
 
 

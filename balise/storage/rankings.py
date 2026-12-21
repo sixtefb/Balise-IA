@@ -76,7 +76,29 @@ _SCHEMA_STATEMENTS = (
         attempted_at TIMESTAMP NOT NULL
     )
     """,
+    # Communes volontairement hors classement (balise.config.ranking_exclusion_reason),
+    # listées avec leur raison sur la page du classement.
+    """
+    CREATE TABLE IF NOT EXISTS commune_rankings_excluded (
+        code_insee VARCHAR PRIMARY KEY,
+        nom VARCHAR,
+        reason VARCHAR NOT NULL,
+        recorded_at TIMESTAMP NOT NULL
+    )
+    """,
+    # Colonnes ajoutées après la première version (fichiers déjà publiés).
+    "ALTER TABLE commune_rankings ADD COLUMN IF NOT EXISTS depenses_score INTEGER",
+    "ALTER TABLE commune_rankings ADD COLUMN IF NOT EXISTS sante_score INTEGER",
+    "ALTER TABLE commune_rankings ADD COLUMN IF NOT EXISTS methode_version INTEGER",
 )
+
+# Version de la méthode de calcul du score. À incrémenter à chaque changement
+# de méthode : `--resume` recalcule alors les communes calculées avec une
+# version antérieure au lieu de les garder, pour qu'un même classement ne
+# mélange jamais deux méthodes.
+#   1 : 7 postes (6 OFGL + entretien DECP), moyenne simple.
+#   2 : 6 postes OFGL (entretien hors score) + santé financière, 50/50.
+METHOD_VERSION = 2
 
 
 def ensure_schema(con: duckdb.DuckDBPyConnection) -> None:
@@ -97,7 +119,13 @@ def open_published(settings: Settings = SETTINGS) -> Iterator[duckdb.DuckDBPyCon
         return
     con = duckdb.connect(str(path), read_only=True)
     try:
-        yield con
+        has_version = con.execute(
+            "SELECT COUNT(*) FROM information_schema.columns "
+            "WHERE table_name = 'commune_rankings' AND column_name = 'methode_version'"
+        ).fetchone()[0]
+        # Fichier publié par une version antérieure du code (schéma sans
+        # version de méthode) : rien d'affichable avec la méthode actuelle.
+        yield con if has_version else None
     finally:
         con.close()
 
@@ -182,6 +210,8 @@ def upsert_commune_ranking(
     global_score: int,
     verdict: str,
     audit: dict,
+    depenses_score: int | None = None,
+    sante_score: int | None = None,
 ) -> None:
     """Enregistre (ou remplace) le résultat calculé pour une commune."""
     con.execute(
@@ -189,10 +219,14 @@ def upsert_commune_ranking(
         INSERT INTO commune_rankings (
             code_insee, nom, code_postal, code_departement, departement,
             code_region, region, population, exercice, strate_label,
-            peer_group_size, global_score, verdict, audit_json, computed_at
+            peer_group_size, global_score, verdict, audit_json, computed_at,
+            depenses_score, sante_score, methode_version
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (code_insee) DO UPDATE SET
+            depenses_score = excluded.depenses_score,
+            sante_score = excluded.sante_score,
+            methode_version = excluded.methode_version,
             nom = excluded.nom,
             code_postal = excluded.code_postal,
             code_departement = excluded.code_departement,
@@ -213,14 +247,20 @@ def upsert_commune_ranking(
             code_region, region, population, exercice, strate_label,
             peer_group_size, global_score, verdict,
             json.dumps(audit, ensure_ascii=False), datetime.now(timezone.utc),
+            depenses_score, sante_score, METHOD_VERSION,
         ],
     )
     con.execute("DELETE FROM commune_rankings_errors WHERE code_insee = ?", [code_insee])
+    con.execute("DELETE FROM commune_rankings_excluded WHERE code_insee = ?", [code_insee])
 
 
 def record_ranking_error(
     con: duckdb.DuckDBPyConnection, *, code_insee: str, nom: str, code_postal: str | None, error: str
 ) -> None:
+    """Consigne un échec. Retire aussi l'éventuel ancien résultat de la commune :
+    un résultat qu'on ne sait plus recalculer (ou calculé par une ancienne
+    méthode) ne doit pas rester affiché comme s'il était à jour."""
+    con.execute("DELETE FROM commune_rankings WHERE code_insee = ?", [code_insee])
     con.execute(
         """
         INSERT INTO commune_rankings_errors (code_insee, nom, code_postal, error, attempted_at)
@@ -235,23 +275,57 @@ def record_ranking_error(
     )
 
 
+def record_ranking_exclusion(con: duckdb.DuckDBPyConnection, *, code_insee: str, nom: str, reason: str) -> None:
+    """Sort une commune du classement (raison affichée), sans toucher à son rapport individuel."""
+    con.execute("DELETE FROM commune_rankings WHERE code_insee = ?", [code_insee])
+    con.execute("DELETE FROM commune_rankings_errors WHERE code_insee = ?", [code_insee])
+    con.execute(
+        """
+        INSERT INTO commune_rankings_excluded (code_insee, nom, reason, recorded_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT (code_insee) DO UPDATE SET
+            nom = excluded.nom, reason = excluded.reason, recorded_at = excluded.recorded_at
+        """,
+        [code_insee, nom, reason, datetime.now(timezone.utc)],
+    )
+
+
 def computed_codes(con: duckdb.DuckDBPyConnection) -> set[str]:
-    """Codes INSEE déjà présents dans le classement (pour reprendre un calcul interrompu)."""
-    return {row[0] for row in con.execute("SELECT code_insee FROM commune_rankings").fetchall()}
+    """Codes INSEE déjà calculés AVEC LA MÉTHODE ACTUELLE (pour reprendre un calcul interrompu)."""
+    rows = con.execute(
+        "SELECT code_insee FROM commune_rankings WHERE methode_version = ?", [METHOD_VERSION]
+    ).fetchall()
+    return {row[0] for row in rows}
+
+
+def query_excluded(con: duckdb.DuckDBPyConnection) -> list[dict]:
+    rows = con.execute("SELECT code_insee, nom, reason FROM commune_rankings_excluded ORDER BY nom").fetchall()
+    return [{"code_insee": c, "nom": n, "raison": r} for c, n, r in rows]
 
 
 def get_ranking_coverage(con: duckdb.DuckDBPyConnection) -> dict:
-    """Nombre de communes calculées avec succès / en échec, et date du calcul le plus ancien."""
-    ok_count, oldest = con.execute(
-        "SELECT COUNT(*), MIN(computed_at) FROM commune_rankings"
+    """Nombre de communes calculées / en échec / exclues, et date du calcul le plus ancien."""
+    ok_count, oldest, old_method = con.execute(
+        "SELECT SUM(CASE WHEN methode_version = ? THEN 1 ELSE 0 END), "
+        "MIN(CASE WHEN methode_version = ? THEN computed_at END), "
+        "SUM(CASE WHEN methode_version IS DISTINCT FROM ? THEN 1 ELSE 0 END) FROM commune_rankings",
+        [METHOD_VERSION, METHOD_VERSION, METHOD_VERSION],
     ).fetchone()
     error_count = con.execute("SELECT COUNT(*) FROM commune_rankings_errors").fetchone()[0]
     return {
-        "communes_calculees": ok_count or 0,
+        "communes_calculees": int(ok_count or 0),
         "communes_en_echec": error_count or 0,
+        "communes_ancienne_methode": int(old_method or 0),
+        "communes_exclues": query_excluded(con),
         "plus_ancien_calcul": oldest.replace(tzinfo=timezone.utc).isoformat() if oldest else None,
     }
 
+
+# Le site n'affiche que les communes calculées avec la méthode actuelle : pendant
+# un recalcul après changement de méthode, les anciennes lignes restent dans le
+# fichier (comptées à part dans la couverture) mais ne sont jamais mélangées
+# aux nouvelles dans un même classement.
+_CURRENT = f"methode_version = {METHOD_VERSION}"
 
 _SUMMARY_COLUMNS = """
     COUNT(*) AS nb_communes,
@@ -268,7 +342,7 @@ def query_regions_summary(con: duckdb.DuckDBPyConnection) -> list[dict]:
         f"""
         SELECT code_region, region, {_SUMMARY_COLUMNS}
         FROM commune_rankings
-        WHERE code_region IS NOT NULL
+        WHERE {_CURRENT} AND code_region IS NOT NULL
         GROUP BY code_region, region
         ORDER BY score_moyen ASC
         """
@@ -283,7 +357,7 @@ def query_departements_summary(con: duckdb.DuckDBPyConnection, code_region: str)
         f"""
         SELECT code_departement, departement, {_SUMMARY_COLUMNS}
         FROM commune_rankings
-        WHERE code_region = ? AND code_departement IS NOT NULL
+        WHERE {_CURRENT} AND code_region = ? AND code_departement IS NOT NULL
         GROUP BY code_departement, departement
         ORDER BY score_moyen ASC
         """,
@@ -296,6 +370,7 @@ def query_departements_summary(con: duckdb.DuckDBPyConnection, code_region: str)
 _COMMUNE_ROW_COLUMNS = [
     "code_insee", "nom", "code_postal", "code_departement", "departement",
     "code_region", "region", "population", "global_score", "verdict", "computed_at",
+    "depenses_score", "sante_score",
 ]
 
 
@@ -316,7 +391,7 @@ def query_communes_in_departement(con: duckdb.DuckDBPyConnection, code_departeme
         f"""
         SELECT {", ".join(_COMMUNE_ROW_COLUMNS)}
         FROM commune_rankings
-        WHERE code_departement = ?
+        WHERE {_CURRENT} AND code_departement = ?
         ORDER BY global_score {direction}
         """,
         [code_departement],
@@ -331,6 +406,7 @@ def query_national_ranking(con: duckdb.DuckDBPyConnection, order: str = "asc", l
         f"""
         SELECT {", ".join(_COMMUNE_ROW_COLUMNS)}
         FROM commune_rankings
+        WHERE {_CURRENT}
         ORDER BY global_score {direction}
         LIMIT ?
         """,
@@ -342,7 +418,7 @@ def query_national_ranking(con: duckdb.DuckDBPyConnection, order: str = "asc", l
 def get_commune_ranking_audit(con: duckdb.DuckDBPyConnection, code_insee: str) -> dict | None:
     """Rapport complet (même format que `audit_to_dict`) déjà calculé pour cette commune."""
     row = con.execute(
-        "SELECT audit_json, computed_at FROM commune_rankings WHERE code_insee = ?",
+        f"SELECT audit_json, computed_at FROM commune_rankings WHERE {_CURRENT} AND code_insee = ?",
         [code_insee],
     ).fetchone()
     if row is None:

@@ -150,3 +150,16 @@ def test_get_data_freshness_after_fetch(fake_fetch, settings_with_tmp_cache):
     freshness = ofgl.get_data_freshness("27681", settings=settings_with_tmp_cache)
     assert freshness is not None
     assert before <= freshness <= after
+
+
+def test_peer_group_queries_one_aggregate_at_a_time(fake_fetch, settings_with_tmp_cache):
+    """Une requête par agrégat : le volume reste borné par le nombre de communes de la strate
+    (une requête 'agregat in (...)' unique était tronquée sur les grosses strates)."""
+    from balise.config import OFGL_AGGREGATE_QUERY_LABELS
+
+    ofgl.get_peer_group_financial_data("20000-49999", exercice=2023, settings=settings_with_tmp_cache)
+    peer_calls = [w for w in fake_fetch if w.startswith("tranche_population=")]
+    assert len(peer_calls) == len(OFGL_AGGREGATE_QUERY_LABELS)
+    assert all("agregat in" not in w for w in peer_calls)
+    for label in OFGL_AGGREGATE_QUERY_LABELS.values():
+        assert sum(f'agregat="{label}"' in w for w in peer_calls) == 1

@@ -42,6 +42,10 @@ function fmtEur(v) {
   return Math.round(v).toLocaleString('fr-FR') + ' €';
 }
 
+function fmtEurHab(v) {
+  return v === null || v === undefined ? 'donnée indisponible' : `${fmtEur(v)}/hab`;
+}
+
 function fmtPct(v) {
   if (v === null || v === undefined) return 'n/d';
   const pct = Math.round(v * 100);
@@ -304,6 +308,13 @@ function renderReport(data) {
   } else {
     contextNoteEl.classList.add('hidden');
   }
+  const exclusionNoteEl = document.getElementById('ranking-exclusion-note');
+  if (data.ranking_exclusion_note) {
+    exclusionNoteEl.textContent = `Hors classement national : ${data.ranking_exclusion_note}`;
+    exclusionNoteEl.classList.remove('hidden');
+  } else {
+    exclusionNoteEl.classList.add('hidden');
+  }
   document.getElementById('report-date').innerHTML = `Analyse du<br>${fmtDate(data.generated_at)}`;
   document.getElementById('input-change-annee').value = data.exercice || '';
   document.getElementById('annee-error').classList.add('hidden');
@@ -318,21 +329,22 @@ function renderReport(data) {
   scoreLabelEl.style.background = vs.bg;
 
   document.getElementById('score-summary').textContent = buildSummary(data);
+  document.getElementById('sub-scores').innerHTML = subScoresHtml(data);
 
   document.getElementById('categories-list').innerHTML = categories.map((c) => {
     const qs = QUALITY_STYLE[c.qualification] || QUALITY_STYLE.donnee_absente;
-    const isMaintenance = c.key === 'entretien';
+    const outOfScore = c.in_score === false;
     return `
-      <div style="padding:16px 0; border-top:1px solid #eceae4;">
+      <div style="padding:16px 0; border-top:1px solid #eceae4;${outOfScore ? ' opacity:.85;' : ''}">
         <div style="display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-bottom:8px;">
-          <span style="font-size:15px; font-weight:500;">${escapeHtml(c.label)}</span>
+          <span style="font-size:15px; font-weight:500;">${escapeHtml(c.label)}${outOfScore ? ' <span class="mono" style="font-size:10.5px; font-weight:600; color:#565861; background:#eceae4; padding:2px 7px; margin-left:6px; vertical-align:2px;">HORS SCORE</span>' : ''}</span>
           <span class="mono" style="font-size:12px; font-weight:600; padding:3px 9px; text-align:center; color:${qs.color}; background:${qs.bg};">${fmtPct(c.delta_pct)}</span>
         </div>
-        ${isMaintenance ? `<p class="mono" style="font-size:10.5px; color:#9a9b9f; margin:0 0 8px; font-style:italic;">Source différente des 5 postes ci-dessus : cumul des marchés publics DECP notifiés (voirie, espaces verts, bâtiments, nettoyage), pas une dépense annuelle OFGL — comparable entre communes, mais pas à lire comme un budget annuel.</p>` : ''}
+        ${outOfScore ? `<p class="mono" style="font-size:10.5px; color:#9a9b9f; margin:0 0 8px; font-style:italic;">Affiché à titre d'information, n'entre pas dans le score. Source différente des 6 postes ci-dessus : cumul des marchés publics DECP notifiés (voirie, espaces verts, bâtiments, nettoyage), pas une dépense annuelle. Donnée absente pour plus de la moitié des communes, et montants déclarés souvent égaux au plafond d'un accord-cadre, voire erronés.</p>` : ''}
         ${renderDistributionSvg(c.peer_values, c.commune_par_habitant, qs.bar)}
         <div class="mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:#9a9b9f; margin-top:5px; flex-wrap:wrap; gap:6px;">
-          <span>médiane du groupe&nbsp;: ${fmtEur(c.peer_median_par_habitant)}/hab</span>
-          <span style="color:${qs.color}; font-weight:600;">cette commune&nbsp;: ${fmtEur(c.commune_par_habitant)}/hab</span>
+          <span>médiane du groupe&nbsp;: ${fmtEurHab(c.peer_median_par_habitant)}</span>
+          <span style="color:${qs.color}; font-weight:600;">cette commune&nbsp;: ${fmtEurHab(c.commune_par_habitant)}</span>
           <span>${c.peer_count} communes comparées</span>
         </div>
       </div>`;
@@ -348,9 +360,11 @@ function renderReport(data) {
   }
   document.getElementById('data-freshness').textContent = buildFreshnessLine(data.data_freshness);
   renderDemographie(data.demographie);
+  renderHealth(data.sante_financiere);
 
-  const forts = categories.filter((c) => c.qualification === 'efficient' || (c.qualification === 'conforme' && (c.delta_pct || 0) <= 0));
-  const vigilance = categories.filter((c) => c.qualification === 'alerte' || c.qualification === 'a_surveiller');
+  const scored = categories.filter((c) => c.in_score !== false);
+  const forts = scored.filter((c) => c.qualification === 'efficient' || (c.qualification === 'conforme' && (c.delta_pct || 0) <= 0));
+  const vigilance = scored.filter((c) => c.qualification === 'alerte' || c.qualification === 'a_surveiller');
 
   document.getElementById('points-forts').innerHTML = (forts.length ? forts : [null]).map((c) => {
     if (!c) return `<p style="margin:0; font-size:14px; line-height:1.55; color:#33353c;">Aucun poste nettement en dessous de la médiane du groupe cette année.</p>`;
@@ -414,8 +428,93 @@ function renderDemographie(demographie) {
   document.getElementById('demographie-chart').innerHTML = rows;
 }
 
+function fmtTaux(v) {
+  return v === null || v === undefined ? 'n/d' : `${(v * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`;
+}
+
+function fmtAnnees(v) {
+  return v === null || v === undefined ? 'n/d' : `${v.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} an${v >= 2 ? 's' : ''}`;
+}
+
+function scoreColor(v) {
+  if (v === null || v === undefined) return '#9a9b9f';
+  return v < 45 ? VERDICT_STYLE.Alerte.color : (v >= 70 ? VERDICT_STYLE.Efficace.color : VERDICT_STYLE.Vigilance.color);
+}
+
+function subScoresHtml(data) {
+  const s = data.score || {};
+  if (s.depenses === undefined) return '';  // rapport calculé avant l'introduction des sous-scores
+  const poids = Math.round((s.poids_sante_financiere ?? 0.5) * 100);
+  const sante = s.sante_financiere;
+  return `
+    <div class="sub-score">
+      <div class="k">Niveau de dépense</div>
+      <div class="v" style="color:${scoreColor(s.depenses)}">${s.depenses}<span style="font-size:12px; color:#8a8c94;"> /100</span></div>
+      <div class="d">6 postes comparés aux communes similaires (${100 - poids} % du score)</div>
+    </div>
+    <div class="sub-score">
+      <div class="k">Santé financière</div>
+      <div class="v" style="color:${scoreColor(sante)}">${sante ?? 'n/d'}${sante !== null && sante !== undefined ? '<span style="font-size:12px; color:#8a8c94;"> /100</span>' : ''}</div>
+      <div class="d">${sante !== null && sante !== undefined ? `Épargne et endettement (${poids} % du score)` : 'Données OFGL indisponibles : le score repose sur le niveau de dépense seul'}</div>
+    </div>`;
+}
+
+function renderHealth(h) {
+  const section = document.getElementById('health-section');
+  if (!h) {
+    section.style.display = 'none';
+    return;
+  }
+  section.style.display = '';
+  const tauxQs = QUALITY_STYLE[h.taux_epargne_qualification] || QUALITY_STYLE.donnee_absente;
+  const detteQs = QUALITY_STYLE[h.desendettement_qualification] || QUALITY_STYLE.donnee_absente;
+  const plafond = h.plafond_desendettement_annees || 12;
+  const annees = h.capacite_desendettement_annees;
+  // Jauge 0 -> 2 x plafond, repère au plafond national de référence.
+  const gaugeMax = plafond * 2;
+  const gaugeValue = h.epargne_brute_negative ? gaugeMax : Math.min(annees ?? 0, gaugeMax);
+  const detteValueText = h.epargne_brute_negative
+    ? 'épargne brute nulle ou négative : la commune ne dégage aucune ressource pour rembourser sa dette'
+    : fmtAnnees(annees);
+
+  document.getElementById('health-list').innerHTML = `
+    <div style="padding:16px 0; border-top:1px solid #eceae4;">
+      <div style="display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-bottom:4px;">
+        <span style="font-size:15px; font-weight:500;">Taux d'épargne brute</span>
+        <span class="mono" style="font-size:12px; font-weight:600; padding:3px 9px; color:${tauxQs.color}; background:${tauxQs.bg};">${fmtTaux(h.taux_epargne_brute)}</span>
+      </div>
+      <p style="font-size:12.5px; color:#565861; margin:0 0 8px; line-height:1.5;">Part des recettes de fonctionnement qui reste une fois les dépenses courantes payées (pour rembourser la dette et investir). Plus c'est haut, mieux c'est.</p>
+      ${h.taux_epargne_brute !== null ? renderDistributionSvg(h.peer_taux_epargne_values, h.taux_epargne_brute, tauxQs.bar) : ''}
+      <div class="mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:#9a9b9f; margin-top:5px; flex-wrap:wrap; gap:6px;">
+        <span>médiane du groupe&nbsp;: ${fmtTaux(h.peer_taux_epargne_median)}</span>
+        <span style="color:${tauxQs.color}; font-weight:600;">cette commune&nbsp;: ${fmtTaux(h.taux_epargne_brute)} (${fmtEur(h.epargne_brute_par_habitant)}/hab sur ${fmtEur(h.recettes_fonctionnement_par_habitant)}/hab de recettes)</span>
+      </div>
+    </div>
+    <div style="padding:16px 0; border-top:1px solid #eceae4;">
+      <div style="display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-bottom:4px;">
+        <span style="font-size:15px; font-weight:500;">Capacité de désendettement</span>
+        <span class="mono" style="font-size:12px; font-weight:600; padding:3px 9px; color:${detteQs.color}; background:${detteQs.bg};">${h.epargne_brute_negative ? 'non soutenable' : fmtAnnees(annees)}</span>
+      </div>
+      <p style="font-size:12.5px; color:#565861; margin:0 0 10px; line-height:1.5;">Nombre d'années d'épargne brute qu'il faudrait pour rembourser toute la dette. Plafond national de référence : ${plafond} ans pour les communes de plus de 10 000 habitants (loi de programmation des finances publiques 2018-2022).</p>
+      <div style="position:relative; height:14px; background:#eceae4;">
+        <div style="height:100%; width:${(gaugeValue / gaugeMax) * 100}%; background:${detteQs.bar};"></div>
+        <div style="position:absolute; top:-4px; bottom:-4px; left:50%; width:2px; background:#1c1d21;"></div>
+      </div>
+      <div class="mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:#9a9b9f; margin-top:5px; flex-wrap:wrap; gap:6px;">
+        <span>0 an</span>
+        <span style="color:#1c1d21;">plafond ${plafond} ans</span>
+        <span>${gaugeMax} ans et +</span>
+      </div>
+      <div class="mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:#9a9b9f; margin-top:6px; flex-wrap:wrap; gap:6px;">
+        <span>médiane du groupe&nbsp;: ${fmtAnnees(h.peer_capacite_desendettement_median)}</span>
+        <span style="color:${detteQs.color}; font-weight:600;">cette commune&nbsp;: ${detteValueText} (dette ${fmtEur(h.encours_dette_par_habitant)}/hab)</span>
+      </div>
+    </div>`;
+}
+
 function buildSummary(data) {
-  const { score, categories } = data;
+  const { score } = data;
+  const categories = data.categories.filter((c) => c.in_score !== false);
   const vigilance = categories.filter((c) => c.qualification === 'alerte' || c.qualification === 'a_surveiller');
   const efficient = categories.filter((c) => c.qualification === 'efficient');
 
@@ -428,6 +527,16 @@ function buildSummary(data) {
   }
   if (efficient.length) {
     text += ` À l'inverse, ${efficient.map((c) => c.label.toLowerCase()).join(', ')} apparaissent maîtrisés.`;
+  }
+  const h = data.sante_financiere;
+  if (h && h.score !== null && h.score !== undefined) {
+    if (h.score >= 70) {
+      text += ` Sa santé financière est solide (taux d'épargne brute ${fmtTaux(h.taux_epargne_brute)}, dette remboursable en ${fmtAnnees(h.capacite_desendettement_annees)}) : la commune a les moyens de son niveau de dépense.`;
+    } else if (h.score < 45) {
+      text += h.epargne_brute_negative
+        ? ` Sa santé financière est dégradée : épargne brute nulle ou négative.`
+        : ` Sa santé financière est dégradée (taux d'épargne brute ${fmtTaux(h.taux_epargne_brute)}, dette remboursable en ${fmtAnnees(h.capacite_desendettement_annees)}).`;
+    }
   }
   return text;
 }
@@ -586,6 +695,8 @@ document.getElementById('btn-export').addEventListener('click', async () => {
     [],
     ["Indice d'efficacité (/100)", data.score.global],
     ['Verdict', data.score.verdict],
+    ['Sous-score niveau de dépense (/100)', data.score.depenses ?? ''],
+    ['Sous-score santé financière (/100)', data.score.sante_financiere ?? 'n/d'],
   ].forEach((r) => {
     const row = s1.addRow(r);
     row.getCell(1).font = { bold: true, color: { argb: 'FF565861' } };
@@ -612,9 +723,9 @@ document.getElementById('btn-export').addEventListener('click', async () => {
   }
 
   const s2 = wb.addWorksheet('Catégories');
-  s2.columns = [{ width: 34 }, { width: 18 }, { width: 18 }, { width: 16 }, { width: 16 }, { width: 14 }];
-  s2.addRow(['Catégorie', 'Commune (€/hab)', 'Médiane strate (€/hab)', 'Écart', 'Statut', 'Communes comparées']);
-  styleHeader(s2, ['A1', 'B1', 'C1', 'D1', 'E1', 'F1']);
+  s2.columns = [{ width: 34 }, { width: 18 }, { width: 18 }, { width: 16 }, { width: 16 }, { width: 14 }, { width: 14 }];
+  s2.addRow(['Catégorie', 'Commune (€/hab)', 'Médiane strate (€/hab)', 'Écart', 'Statut', 'Communes comparées', 'Dans le score']);
+  styleHeader(s2, ['A1', 'B1', 'C1', 'D1', 'E1', 'F1', 'G1']);
   data.categories.forEach((c) => {
     const row = s2.addRow([
       c.label,
@@ -623,11 +734,36 @@ document.getElementById('btn-export').addEventListener('click', async () => {
       c.delta_pct,
       QUALITY_STYLE[c.qualification]?.text || c.qualification,
       c.peer_count,
+      c.in_score === false ? 'Non (informatif)' : 'Oui',
     ]);
     row.getCell(2).numFmt = '#,##0.00" €"';
     row.getCell(3).numFmt = '#,##0.00" €"';
     row.getCell(4).numFmt = PCT;
   });
+
+  const h = data.sante_financiere;
+  if (h) {
+    const sh = wb.addWorksheet('Santé financière');
+    sh.columns = [{ width: 44 }, { width: 20 }, { width: 22 }, { width: 16 }];
+    sh.addRow(['Indicateur', 'Commune', 'Médiane du groupe', 'Note (/100)']);
+    styleHeader(sh, ['A1', 'B1', 'C1', 'D1']);
+    const r1 = sh.addRow(["Taux d'épargne brute", h.taux_epargne_brute, h.peer_taux_epargne_median, h.taux_epargne_note]);
+    r1.getCell(2).numFmt = PCT;
+    r1.getCell(3).numFmt = PCT;
+    sh.addRow([
+      'Capacité de désendettement (années)',
+      h.epargne_brute_negative ? 'épargne brute ≤ 0' : h.capacite_desendettement_annees,
+      h.peer_capacite_desendettement_median,
+      h.desendettement_note,
+    ]);
+    [['Épargne brute (€/hab)', h.epargne_brute_par_habitant],
+      ['Recettes de fonctionnement (€/hab)', h.recettes_fonctionnement_par_habitant],
+      ['Encours de dette (€/hab)', h.encours_dette_par_habitant]].forEach(([label, v]) => {
+      sh.addRow([label, v]).getCell(2).numFmt = '#,##0.00" €"';
+    });
+    sh.addRow([]);
+    sh.addRow([`Plafond national de référence de la capacité de désendettement : ${h.plafond_desendettement_annees} ans.`]);
+  }
 
   const s3 = wb.addWorksheet('Marchés notables');
   s3.columns = [{ width: 50 }, { width: 30 }, { width: 16 }, { width: 14 }, { width: 8 }];
@@ -734,6 +870,12 @@ function verdictBadgeHtml(verdict) {
   return `<span class="mono" style="font-size:10.5px; font-weight:600; padding:3px 9px; color:${vs.color}; background:${vs.bg}; white-space:nowrap;">${escapeHtml(verdict)}</span>`;
 }
 
+function subScoresInline(c) {
+  if (c.depenses_score === null || c.depenses_score === undefined) return '';
+  const sante = c.sante_score === null || c.sante_score === undefined ? 'n/d' : c.sante_score;
+  return `dép.&nbsp;${c.depenses_score} · santé&nbsp;${sante}`;
+}
+
 function scoreCellHtml(score) {
   return `<span class="mono" style="font-size:13px; font-weight:700;">${score}</span><span class="mono" style="font-size:10.5px; color:#9a9b9f;">/100</span>`;
 }
@@ -774,9 +916,16 @@ async function loadClassementCoverage() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
     const date = data.plus_ancien_calcul ? fmtDate(data.plus_ancien_calcul) : null;
-    el.textContent = `${data.communes_calculees} commune(s) calculée(s)` +
+    const exclues = data.communes_exclues || [];
+    el.innerHTML = escapeHtml(`${data.communes_calculees} commune(s) calculée(s)` +
       (data.communes_en_echec ? `, ${data.communes_en_echec} en échec` : '') +
-      (date ? ` — plus ancien calcul : ${date}` : '');
+      (data.communes_ancienne_methode ? `, ${data.communes_ancienne_methode} en cours de recalcul (nouvelle méthode)` : '') +
+      (date ? ` — plus ancien calcul : ${date}` : '')) +
+      (exclues.length
+        ? `<details style="margin-top:6px;"><summary style="cursor:pointer;">${exclues.length} commune(s) hors classement</summary>` +
+          exclues.map((e) => `<div style="margin:4px 0 0 12px;"><strong>${escapeHtml(e.nom || e.code_insee)}</strong> — ${escapeHtml(e.raison)}</div>`).join('') +
+          '</details>'
+        : '');
   } catch (err) {
     el.textContent = `Couverture indisponible : ${err.message}`;
   }
@@ -798,6 +947,7 @@ async function loadClassementNational() {
         <span class="mono" style="font-size:11px; color:#9a9b9f; width:24px; flex:none;">${i + 1}</span>
         <span style="flex:1; font-size:14px; font-weight:600;">${escapeHtml(c.nom)}</span>
         <span class="mono" style="font-size:11.5px; color:#9a9b9f;">${escapeHtml(c.departement || '')}</span>
+        <span class="mono classement-sub" title="Sous-scores : niveau de dépense / santé financière">${subScoresInline(c)}</span>
         <span style="width:70px; text-align:right;">${scoreCellHtml(c.global_score)}</span>
         <span style="width:100px; text-align:right;">${verdictBadgeHtml(c.verdict)}</span>
       </div>
@@ -910,6 +1060,7 @@ async function loadClassementCommunes(codeDepartement, departementNom, regionNom
       <div class="classement-row" data-code="${c.code_insee}" style="display:flex; align-items:center; gap:14px; padding:12px 18px; border-top:${i === 0 ? 'none' : '1px solid #eceae4'}; cursor:pointer;">
         <span style="flex:1; font-size:14px; font-weight:600;">${escapeHtml(c.nom)}</span>
         <span class="mono" style="font-size:11.5px; color:#9a9b9f;">${fmtPop(c.population)}</span>
+        <span class="mono classement-sub" title="Sous-scores : niveau de dépense / santé financière">${subScoresInline(c)}</span>
         <span style="width:70px; text-align:right;">${scoreCellHtml(c.global_score)}</span>
         <span style="width:100px; text-align:right;">${verdictBadgeHtml(c.verdict)}</span>
       </div>
