@@ -93,43 +93,62 @@ python server.py                 # http://127.0.0.1:5000
 FLASK_DEBUG=1 python server.py   # rechargement auto pendant le développement
 ```
 
-Page unique (`static/index.html` + `static/app.js`, JS natif sans
-framework/build step) : saisie commune/code postal → appel de
+Page unique (`static/index.html`, `static/styles.css`, `static/app.js`, JS
+natif sans framework/build step) : saisie commune/code postal → appel de
 `GET /api/audit` → rapport → export XLSX (`static/vendor/exceljs.min.js`,
 généré côté client, aucune donnée envoyée à un service tiers) ou export PDF
 (généré côté serveur, voir ci-dessous). Le cache DuckDB local
 (`data/cache/`) rend les analyses répétées quasi instantanées après le
 premier appel (~30s la première fois, réseau national OFGL/DECP compris).
 
+**Identité visuelle.** Toutes les couleurs et la police sont des variables en
+tête de `static/styles.css` (`:root`) ; `balise/report/pdf.py` reprend les
+mêmes valeurs en constantes. Bleu nuit, blanc et gris bleu partout, une seule
+famille de caractères (Archivo). L'orange est réservé à ce qui dépasse la
+norme (postes « à surveiller » ou « alerte ») et au triangle du haut du logo.
+Le statut d'un poste est toujours une forme **et** un mot : triangle plein
+vers le haut (alerte), triangle évidé (à surveiller), barre (conforme),
+triangle vers le bas (efficient). Deux exceptions voulues, pour ne pas se lire
+à l'envers : le score global et le taux d'épargne (où c'est une valeur *basse*
+qui alerte) n'ont que le mot. Les barres se lisent toutes contre le même
+repère, la **médiane** du groupe, puisque c'est sur elle que l'écart en % est
+calculé.
+
 **Rapport PDF téléchargeable** (`balise/report/pdf.py`, endpoint
 `GET /api/audit/pdf`). Choix : `fpdf2`, pur Python — pas de dépendance
 système (contrairement à une conversion HTML→PDF via WeasyPrint, qui exige
 Pango/Cairo, absents de l'environnement de déploiement Render actuel et qui
 imposeraient de migrer vers un déploiement Docker). Les graphiques
-(anneau de score, barres d'écart, histogrammes de distribution) sont
-dessinés directement avec les primitives de dessin de `fpdf2`, en reprenant
-la charte graphique et la logique des graphiques SVG de `static/app.js`.
+(échelle du score, barres, histogrammes de distribution) sont dessinés
+directement avec les primitives de dessin de `fpdf2`, en reprenant l'identité
+visuelle et la logique des graphiques de `static/app.js`.
 Aucun calcul propre : le module met en forme le dict déjà produit par
 `audit_to_dict()`, chiffres inchangés — le PDF réutilise `run_audit()`
 (donc le cache DuckDB existant, pas de nouveau fetch réseau).
-- 7 pages en pratique (limite visée : 10 max) : couverture (score, verdict,
-  synthèse), méthodologie (calcul du z-score, seuils de qualification,
-  sources), vue d'ensemble des postes, santé financière, analyse détaillée des points de
-  vigilance (histogramme de distribution + position de la commune par
-  poste en alerte/à surveiller), marchés publics notables, démographie,
+- 6 à 9 pages en pratique (limite visée : 10 max) : couverture, résultat
+  (score, verdict, synthèse, notes de contexte), méthodologie (calcul du
+  z-score, seuils de qualification, sources), les 7 postes, santé financière,
+  points de vigilance (histogramme de distribution + position de la commune
+  par poste en alerte/à surveiller), marchés publics notables, démographie,
   sources et limites méthodologiques.
-- Polices de base (Helvetica/Courier, pas de fichier de police à
-  embarquer) avec l'encodage `cp1252` plutôt que le `latin-1` par défaut de
-  `fpdf2`, pour couvrir le symbole € (absent de latin-1) sans changer de
-  police. Les caractères mal encodés en amont dans certains libellés DECP
-  (source ouverte, non contrôlable) sont remplacés à l'affichage plutôt que
-  de faire planter la génération (`_ReportPDF.normalize_text`) — aucune
-  valeur numérique n'est concernée.
-- Testé sur données réelles (Lorient : rapport complet 7 pages sans point
-  de vigilance ; Paris : 2 postes en alerte avec histogrammes détaillés,
-  8 marchés notables jusqu'à 144 M€, aucun plafond appliqué), et via
-  Playwright de bout en bout (clic sur "PDF Rapport" → téléchargement
-  réel du fichier depuis le navigateur).
+- **Grille de couverture** : le statut de chaque poste, une colonne par
+  exercice, cinq au plus. Elle n'affiche que les exercices **déjà en cache**
+  (`balise.pipeline.statuses_by_exercice`, aucun appel réseau) et s'arrête au
+  premier qui manque : une commune analysée pour la première fois n'a donc
+  qu'une colonne. « Voir l'évolution » charge les exercices précédents, le PDF
+  suivant les reprend. « Entretien » ne figure que dans l'exercice du rapport,
+  c'est un cumul de marchés et non une dépense annuelle.
+- Police Archivo embarquée (`balise/report/fonts/`, trois graisses figées
+  depuis la police variable, licence OFL). `fpdf2` ne crène que si
+  l'extension compilée `uharfbuzz` est installée : les paires de crénage des
+  titres sont donc lues directement dans la police (`_crenage_titres`). Les
+  caractères mal encodés en amont dans certains libellés DECP (source ouverte,
+  non contrôlable) sont remplacés à l'affichage plutôt que de faire planter la
+  génération (`_ReportPDF.normalize_text`), aucune valeur numérique n'est
+  concernée.
+- Vérifié sur les 1 047 communes du classement (aucune erreur, aucun texte
+  hors de la page) et de bout en bout via Playwright (clic sur « Rapport PDF »
+  → téléchargement réel du fichier depuis le navigateur).
 
 **Écran d'accueil : recherche ou carte de France** (`static/map.js`). En plus
 du formulaire commune/code postal (qui reste l'entrée principale), un second
@@ -224,7 +243,7 @@ Contenu du rapport :
 - **Groupe de comparaison choisi manuellement** (`balise.scoring.score_commune_custom`,
   paramètres répétés `compare_commune`/`compare_code_postal` sur `GET
   /api/audit` et `GET /api/audit/pdf`). Sur l'écran de saisie, le lien
-  "+ Comparer à des communes précises" remplace le groupe automatique (même
+  "Comparer à des communes précises" remplace le groupe automatique (même
   strate démographique OFGL) par une liste de communes choisies à la main —
   utile pour comparer directement à une ville de référence plutôt qu'à un
   groupe statistique. Avec moins de deux communes exploitables, chaque poste
@@ -279,7 +298,7 @@ l'affichage d'avertissements) :
 - **Signalement des montants exceptionnels** (`balise.pipeline._flag_outlier_markets`).
   Un marché dont le montant dépasse le budget de fonctionnement annuel
   entier de la commune (`MARKET_OUTLIER_BUDGET_RATIO = 1.0`) est signalé
-  (badge rouge, web comme PDF) comme probable anomalie de saisie de la
+  (encadré bleu nuit, web comme PDF) comme probable anomalie de saisie de la
   source — **sans jamais plafonner ni modifier le montant affiché**, à la
   différence d'une tentative précédente (revenue en arrière sur demande
   explicite : la donnée reste toujours celle de la source, seulement
@@ -458,7 +477,7 @@ n'a pu être exécuté contre les vraies API depuis cet environnement.
 audit.py                       # point d'entrée CLI (fiche d'identité seule, étape 1/3)
 server.py                      # serveur Flask : sert static/ + GET /api/audit, pré-chauffe le cache "Entretien" au démarrage
 render.yaml                    # Blueprint de déploiement Render (voir section Déploiement)
-static/                        # interface web (JS natif, sans framework) : index.html, app.js, vendor/exceljs.min.js
+static/                        # interface web (JS natif, sans framework) : index.html, styles.css (couleurs et police en variables), app.js, map.js, vendor/exceljs.min.js
 scripts/probe_apis.py          # sonde manuelle des 3 API, JSON brut, à lancer en premier
 scripts/warm_cache.py          # pré-chauffage du cache national "Entretien", lancé avant gunicorn (voir Déploiement)
 scripts/compute_rankings.py    # calcul en masse du classement national (voir Classement national)

@@ -6,7 +6,7 @@ from io import BytesIO
 import pytest
 from pypdf import PdfReader
 
-from balise.report.pdf import generate_pdf
+from balise.report.pdf import CONTENT_W, _composer_nom, _ReportPDF, generate_pdf
 
 CATEGORY_TEMPLATE = {
     "peer_count": 20,
@@ -174,11 +174,61 @@ def test_generate_pdf_truncates_long_market_object_without_overlap():
     assert pdf_bytes.startswith(b"%PDF")
 
 
-def test_generate_pdf_shows_peer_group_note_on_cover():
+def test_generate_pdf_shows_peer_group_note_next_to_the_score():
     note = "Cette commune est nettement plus grande... interpréter avec prudence."
     pdf_bytes = generate_pdf(_audit(peer_group_note=note), generated_on=date(2024, 1, 1))
-    text = PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text() or ""
+    text = PdfReader(BytesIO(pdf_bytes)).pages[1].extract_text() or ""
+    assert "62" in text and "/100" in text
     assert "interpréter avec prudence" in text
+
+
+def _cover_text(audit) -> str:
+    pdf_bytes = generate_pdf(audit, generated_on=date(2024, 1, 1))
+    return PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text() or ""
+
+
+def test_cover_shows_only_the_report_year_by_default():
+    text = _cover_text(_audit())
+    assert "Comptes 2023, comparés" in text
+    assert "2022" not in text and "2024" not in text
+    # Une seule colonne : le mot est écrit à côté de chaque forme.
+    assert "Donnée indisponible" in text
+
+
+def test_cover_shows_one_column_per_available_year():
+    audit = _audit()
+    statuts = {c["key"]: "conforme" for c in audit["categories"] if c["key"] != "entretien"}
+    audit["statuts_par_exercice"] = [
+        {"exercice": 2021, "statuts": statuts},
+        {"exercice": 2022, "statuts": {**statuts, "encours_de_dette": "donnee_absente"}},
+        {"exercice": 2023, "statuts": {**statuts, "entretien": "alerte"}},
+    ]
+    text = _cover_text(audit)
+    assert "Comptes 2021 à 2023, comparés" in text
+    assert all(annee in text for annee in ("2021", "2022", "2023"))
+    assert "2020" not in text and "2024" not in text
+    assert "n/d" in text
+
+
+def test_cover_never_shows_the_score():
+    audit = _audit()
+    audit["score"] = {"global": 38, "verdict": "Alerte"}
+    text = _cover_text(audit)
+    assert "38" not in text and "/100" not in text
+
+
+@pytest.mark.parametrize(
+    "nom",
+    ["Eu", "Vernon", "Saint-Maximin-la-Sainte-Baume", "Évry-Courcouronnes", "L'Haÿ-les-Roses", "Le Chesnay-Rocquencourt"],
+)
+def test_cover_fits_the_commune_name_on_two_lines(nom):
+    pdf = _ReportPDF(nom)
+    pdf.add_page()
+    lignes, taille = _composer_nom(pdf, nom)
+    assert len(lignes) <= 2
+    assert taille >= 36
+    assert all(pdf.largeur_titre(ligne, taille) <= CONTENT_W for ligne in lignes)
+    assert "".join(lignes).replace(" ", "") == nom.replace(" ", "")
 
 
 def test_generate_pdf_without_peer_group_note_stays_valid():

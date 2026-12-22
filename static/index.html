@@ -3,330 +3,279 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#10284A">
 <title>Balise IA — dépenses publiques</title>
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Libre+Franklin:wght@400;500;600;700&display=swap" rel="stylesheet">
-<script src="/vendor/exceljs.min.js"></script>
-<style>
-  * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; }
-  body { background: #f2f1ec; font-family: 'Libre Franklin', system-ui, sans-serif; color: #1c1d21; -webkit-font-smoothing: antialiased; }
-  a { color: #2b3a4a; text-decoration: none; }
-  a:hover { color: #16202b; text-decoration: underline; }
-  input:focus { outline: none; }
-  button { font-family: inherit; }
-  .mono { font-family: 'IBM Plex Mono', monospace; }
-  .hidden { display: none !important; }
-  @keyframes bspin { to { transform: rotate(360deg); } }
-  @keyframes bfade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-  @keyframes bpulse { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
-  .logo-diamond { width: 22px; height: 22px; background: #2b3a4a; transform: rotate(45deg); position: relative; flex: none; }
-  .logo-diamond::after { content: ''; position: absolute; inset: 7px; background: #f2f1ec; }
-  .btn-primary { padding: 13px; background: #2b3a4a; color: #fff; border: none; font-size: 15px; font-weight: 600; cursor: pointer; letter-spacing: 0.01em; }
-  .btn-primary:hover { background: #16202b; }
-  .btn-secondary { padding: 8px 14px; background: transparent; border: 1px solid #d5d4ce; color: #1c1d21; font-size: 13px; font-weight: 500; cursor: pointer; }
-  .btn-secondary:hover { background: #f2f1ec; }
-  .btn-export { display: flex; align-items: center; gap: 7px; padding: 8px 14px; background: #2b3a4a; border: 1px solid #2b3a4a; color: #fff; font-size: 13px; font-weight: 500; cursor: pointer; }
-  .btn-export:hover { background: #16202b; }
-  .field-input { font-family: inherit; font-size: 15px; color: #1c1d21; padding: 11px 12px; border: 1px solid #d5d4ce; background: #fbfaf7; width: 100%; }
-  .classement-sub { font-size: 10.5px; color: #8a8c94; white-space: nowrap; }
-  @media (max-width: 640px) { .classement-sub { display: none; } }
-  .sub-scores { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
-  .sub-score { border: 1px solid #e2e1db; background: #fff; padding: 10px 14px; min-width: 170px; flex: 1; }
-  .sub-score .k { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 10.5px; color: #8a8c94; text-transform: uppercase; letter-spacing: 0.08em; }
-  .sub-score .v { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 22px; font-weight: 600; margin-top: 4px; }
-  .sub-score .d { font-size: 12px; color: #565861; margin-top: 2px; line-height: 1.4; }
-  .strate-link { font-size: 13.5px; color: #2b3a4a; background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; font-family: inherit; }
-  .strate-link:hover { color: #16202b; }
-  .modal-backdrop { position: fixed; inset: 0; background: rgba(28,29,33,.45); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 24px; }
-  .modal-box { background: #fff; max-width: 520px; width: 100%; max-height: 80vh; display: flex; flex-direction: column; box-shadow: 0 8px 32px rgba(0,0,0,.2); }
-  .modal-header { display: flex; align-items: center; justify-content: space-between; padding: 18px 22px; border-bottom: 1px solid #e2e1db; }
-  .modal-close { background: none; border: none; font-size: 20px; line-height: 1; cursor: pointer; color: #8a8c94; padding: 4px; }
-  .modal-close:hover { color: #1c1d21; }
-  .modal-body { overflow-y: auto; padding: 8px 22px 18px; }
-  .peer-row { display: flex; justify-content: space-between; align-items: center; padding: 9px 0; border-bottom: 1px solid #eceae4; font-size: 14px; }
-  .peer-row .pop { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #8a8c94; }
-  .select-years { font-family: 'IBM Plex Mono', monospace; font-size: 12px; padding: 6px 10px; border: 1px solid #d5d4ce; background: #fbfaf7; color: #1c1d21; }
-  .region-path { fill: #eceae4; stroke: #f2f1ec; stroke-width: 1.5; cursor: pointer; transition: fill .12s ease; }
-  .region-path:hover { fill: #c9d3dc; }
-  .region-path.active { fill: #2b3a4a; }
-  .commune-item { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 9px 16px; background: none; border: none; border-top: 1px solid #eceae4; cursor: pointer; font-family: inherit; font-size: 13.5px; color: #1c1d21; text-align: left; }
-  .commune-item:first-child { border-top: none; }
-  .commune-item:hover { background: #f2f1ec; }
-  .commune-item .pop { font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: #8a8c94; }
-</style>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<script src="/vendor/exceljs.min.js" defer></script>
 </head>
 <body>
 
-<!-- ============ SAISIE ============ -->
-<div id="screen-input" style="min-height:100vh; display:flex; flex-direction:column;">
-  <div style="display:flex; align-items:center; justify-content:space-between; gap:11px; padding:22px 32px; border-bottom:1px solid #e2e1db;">
-    <div style="display:flex; align-items:center; gap:11px;">
-      <div class="logo-diamond"></div>
-      <span style="font-size:16px; font-weight:700; letter-spacing:-0.01em;">Balise&nbsp;IA</span>
-      <span class="mono" style="font-size:11px; color:#9a9b9f; text-transform:uppercase; letter-spacing:0.08em; margin-left:2px;">dépenses publiques</span>
-    </div>
-    <button type="button" id="btn-show-classement" class="btn-secondary" style="font-size:12.5px; padding:9px 14px;">Classement national →</button>
-  </div>
+<!-- Tracés de l'identité : le symbole (et sa version pour moins de 32 px) et les formes de statut.
+     Les couleurs viennent de styles.css. Triangles deux fois plus larges que hauts. -->
+<svg class="traces" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="symbole" viewBox="0 0 92 123"><path class="trace-haut" d="M46 0 92 46H0Z"/><path class="trace-bas" d="M0 53H92V70H0ZM46 123 92 77H0Z"/></symbol>
+  <symbol id="symbole-petit" viewBox="0 0 92 132"><path class="trace-haut" d="M46 0 92 46H0Z"/><path class="trace-bas" d="M0 56H92V76H0ZM46 132 92 86H0Z"/></symbol>
+  <symbol id="forme-alerte" viewBox="0 0 32 16"><path d="M16 0 32 16H0Z"/></symbol>
+  <symbol id="forme-a_surveiller" viewBox="0 0 32 16"><path fill-rule="evenodd" d="M16 0 32 16H0ZM16 2.83 4.83 14H27.17Z"/></symbol>
+  <symbol id="forme-conforme" viewBox="0 0 32 16"><path d="M0 5H32V11H0Z"/></symbol>
+  <symbol id="forme-efficient" viewBox="0 0 32 16"><path d="M16 16 32 0H0Z"/></symbol>
+</svg>
 
-  <div style="flex:1; display:flex; justify-content:center; padding:44px 24px;">
-    <div style="width:100%; max-width:1080px; display:flex; gap:56px; flex-wrap:wrap;">
+<!-- ============ ACCUEIL ============ -->
+<div id="screen-input" class="ecran">
+  <header class="entete">
+    <div class="logo"><svg class="logo-symbole" aria-hidden="true"><use href="#symbole"/></svg><span class="logo-nom">BALISE IA</span></div>
+    <nav class="entete-actions" aria-label="Navigation">
+      <button type="button" id="btn-show-classement" class="lien-entete">Classement national</button>
+    </nav>
+  </header>
 
-      <!-- Colonne recherche -->
-      <div style="flex:1 1 380px; max-width:440px;">
-        <div class="mono" style="font-size:11px; color:#8a8c94; text-transform:uppercase; letter-spacing:0.12em; margin-bottom:14px;">Nouvelle analyse</div>
-        <h1 style="font-size:32px; font-weight:700; line-height:1.14; letter-spacing:-0.02em; margin:0 0 12px;">Analyser une commune</h1>
-        <p style="font-size:15px; line-height:1.6; color:#565861; margin:0 0 26px;">Comparez les dépenses d'une commune à celles de communes de même strate démographique — à partir de données ouvertes (DGFiP/OFGL, data.gouv.fr).</p>
+  <main>
+    <section class="bandeau">
+      <div class="conteneur accueil-grille">
+        <div class="accueil-texte">
+          <h1 class="titre-geant titre-accueil" tabindex="-1">Comparez<br>les dépenses<br>d’une commune</h1>
+          <p class="chapo">Balise IA les met face à celles de communes de même strate démographique, puis sort un score et un rapport. À partir de données ouvertes (DGFiP/OFGL, data.gouv.fr).</p>
+        </div>
 
-        <form id="form-analyse" style="background:#fff; border:1px solid #e2e1db; padding:24px; box-shadow:0 1px 2px rgba(28,29,33,.04);">
-          <div style="display:flex; flex-direction:column; gap:14px;">
-            <label style="display:flex; flex-direction:column; gap:7px;">
-              <span class="mono" style="font-size:11px; color:#565861; text-transform:uppercase; letter-spacing:0.07em;">Ville</span>
-              <input id="input-ville" class="field-input" value="Vernon" placeholder="Ex. Vernon" required>
+        <form id="form-analyse" class="fiche">
+          <div class="champs">
+            <label class="champ champ-large">
+              <span class="champ-nom">Commune</span>
+              <input id="input-ville" class="saisie" value="Vernon" placeholder="Ex. Vernon" autocomplete="off" required>
             </label>
-            <div style="display:flex; gap:14px;">
-              <label style="flex:1; display:flex; flex-direction:column; gap:7px;">
-                <span class="mono" style="font-size:11px; color:#565861; text-transform:uppercase; letter-spacing:0.07em;">Code postal</span>
-                <input id="input-cp" class="field-input mono" value="27200" placeholder="27200" required>
-              </label>
-              <label style="flex:1; display:flex; flex-direction:column; gap:7px;">
-                <span class="mono" style="font-size:11px; color:#565861; text-transform:uppercase; letter-spacing:0.07em;">Année</span>
-                <input id="input-annee" class="field-input mono" placeholder="Dernière dispo." inputmode="numeric" pattern="[0-9]{4}" maxlength="4">
-              </label>
-            </div>
+            <label class="champ">
+              <span class="champ-nom">Code postal</span>
+              <input id="input-cp" class="saisie chiffres" value="27200" placeholder="27200" inputmode="numeric" autocomplete="off" required>
+            </label>
+            <label class="champ">
+              <span class="champ-nom">Année <span class="champ-note">(facultatif)</span></span>
+              <input id="input-annee" class="saisie chiffres" placeholder="La plus récente" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off">
+            </label>
           </div>
-          <div style="margin-top:16px; padding-top:14px; border-top:1px solid #eceae4;">
-            <button type="button" id="btn-toggle-compare" class="mono" style="font-size:11.5px; color:#2b3a4a; background:none; border:none; padding:0; cursor:pointer; text-decoration:underline; text-underline-offset:2px;">+ Comparer à des communes précises (au lieu du groupe automatique)</button>
-            <div id="compare-section" class="hidden" style="margin-top:12px;">
-              <p class="mono" style="font-size:10.5px; line-height:1.5; color:#9a9b9f; margin:0 0 10px;">Remplace le groupe de comparaison automatique (même strate démographique) par les communes choisies ici. Ajoute au moins 2 communes pour un écart calculable.</p>
-              <div id="compare-rows"></div>
-              <button type="button" id="btn-add-compare-row" class="btn-secondary" style="margin-top:2px; font-size:12px; padding:7px 12px;">+ Ajouter une commune</button>
-            </div>
+
+          <button type="button" id="btn-toggle-compare" class="lien bascule" aria-expanded="false" aria-controls="compare-section">Comparer à des communes précises</button>
+          <div id="compare-section" class="comparaison hidden">
+            <p class="aide">Remplace le groupe de comparaison automatique (même strate démographique) par les communes choisies ici. Ajoutez au moins 2 communes pour un écart calculable.</p>
+            <div id="compare-rows"></div>
+            <button type="button" id="btn-add-compare-row" class="btn btn-contour btn-petit">Ajouter une commune</button>
           </div>
-          <button type="submit" class="btn-primary" style="margin-top:18px; width:100%;">Générer le rapport</button>
-          <p id="input-error" class="hidden" style="margin:12px 0 0; font-size:13.5px; color:#8f3826;"></p>
+
+          <button type="submit" class="btn btn-principal btn-large">Générer le rapport</button>
+          <p id="input-error" class="message hidden" role="alert"></p>
         </form>
+      </div>
+    </section>
 
-        <div style="display:flex; gap:8px; align-items:flex-start; margin-top:18px;">
-          <span class="mono" style="font-size:11px; color:#a8a9af;">↳</span>
-          <p class="mono" style="font-size:11.5px; line-height:1.6; color:#9a9b9f; margin:0;">Sources&nbsp;: comptes individuels des communes (DGFiP/OFGL), marchés publics DECP, geo.api.gouv.fr.</p>
+    <section class="conteneur section" aria-labelledby="titre-carte">
+      <h2 id="titre-carte" class="titre-section">Choisir sur la carte</h2>
+      <div class="carte-grille">
+        <div id="map-wrap" class="carte-france">
+          <svg id="france-map" role="group" aria-label="Carte des régions de France"></svg>
+        </div>
+        <div class="carte-suite">
+          <p id="map-hint" class="carte-aide">Choisissez une région pour voir ses communes de plus de 10&nbsp;000&nbsp;habitants.</p>
+          <div id="commune-panel" class="liste-communes hidden">
+            <h3 id="commune-panel-head" class="liste-tete" tabindex="-1" aria-live="polite"></h3>
+            <div id="commune-panel-list" class="liste-corps"></div>
+          </div>
         </div>
       </div>
-
-      <!-- Colonne carte -->
-      <div style="flex:1 1 420px; min-width:320px;">
-        <div class="mono" style="font-size:11px; color:#8a8c94; text-transform:uppercase; letter-spacing:0.12em; margin-bottom:14px;">Ou explorer par région</div>
-        <div id="map-wrap" style="background:#fff; border:1px solid #e2e1db; padding:18px; box-shadow:0 1px 2px rgba(28,29,33,.04);">
-          <svg id="france-map" style="width:100%; height:auto; display:block;"></svg>
-          <p id="map-hint" class="mono" style="font-size:11px; color:#9a9b9f; margin:12px 0 0; text-align:center;">Clique une région — communes de plus de 10 000 hab. seulement</p>
-        </div>
-        <div id="commune-panel" class="hidden" style="margin-top:14px; background:#fff; border:1px solid #e2e1db; box-shadow:0 1px 2px rgba(28,29,33,.04); max-height:280px; display:flex; flex-direction:column;">
-          <div id="commune-panel-head" class="mono" style="font-size:11px; color:#565861; text-transform:uppercase; letter-spacing:0.06em; padding:12px 16px; border-bottom:1px solid #eceae4; flex:none;"></div>
-          <div id="commune-panel-list" style="overflow-y:auto; padding:4px 0;"></div>
-        </div>
-      </div>
-
-    </div>
-  </div>
+      <p class="sources">Sources&nbsp;: comptes individuels des communes (DGFiP/OFGL), marchés publics DECP, geo.api.gouv.fr.</p>
+    </section>
+  </main>
 </div>
 
 <!-- ============ GÉNÉRATION ============ -->
-<div id="screen-loading" class="hidden" style="min-height:100vh; display:flex; align-items:center; justify-content:center; padding:40px 24px;">
-  <div style="width:100%; max-width:440px;">
-    <div style="display:flex; align-items:center; gap:11px; margin-bottom:26px;">
-      <div class="logo-diamond" style="animation:bpulse 1.4s ease-in-out infinite;"></div>
-      <span style="font-size:16px; font-weight:700;">Balise&nbsp;IA</span>
-    </div>
-    <h2 style="font-size:22px; font-weight:700; letter-spacing:-0.01em; margin:0 0 4px;">Analyse en cours</h2>
-    <p id="loading-subtitle" class="mono" style="font-size:12px; color:#8a8c94; margin:0 0 24px;"></p>
-
-    <div style="height:4px; background:#e2e1db; margin-bottom:26px; overflow:hidden;">
-      <div id="loading-bar" style="height:100%; background:#2b3a4a; width:0%; transition:width .5s ease;"></div>
-    </div>
-
-    <div id="loading-steps"></div>
-    <p id="loading-error" class="hidden" style="margin-top:18px; font-size:13.5px; color:#8f3826;"></p>
-    <button id="btn-retry" class="btn-secondary hidden" style="margin-top:14px;">← Modifier la recherche</button>
-  </div>
+<div id="screen-loading" class="ecran ecran-nuit hidden">
+  <main class="attente">
+    <div class="logo"><svg class="logo-symbole" aria-hidden="true"><use href="#symbole"/></svg><span class="logo-nom">BALISE IA</span></div>
+    <h1 class="titre-attente" tabindex="-1">Analyse en cours</h1>
+    <p id="loading-subtitle" class="attente-commune chiffres"></p>
+    <div class="attente-piste"><div id="loading-bar" class="attente-barre"></div></div>
+    <ol id="loading-steps" class="etapes" aria-live="polite"></ol>
+    <p id="loading-error" class="message message-nuit hidden" role="alert"></p>
+    <button type="button" id="btn-retry" class="btn btn-clair hidden">Modifier la recherche</button>
+  </main>
 </div>
 
 <!-- ============ RAPPORT ============ -->
-<div id="screen-report" class="hidden">
-  <div style="position:sticky; top:0; z-index:5; display:flex; align-items:center; justify-content:space-between; padding:14px 32px; background:#fff; border-bottom:1px solid #e2e1db;">
-    <div style="display:flex; align-items:center; gap:11px;">
-      <div class="logo-diamond" style="width:20px; height:20px;"></div>
-      <span style="font-size:15px; font-weight:700;">Balise&nbsp;IA</span>
-    </div>
-    <div style="display:flex; align-items:center; gap:10px;">
-      <button id="btn-reset" class="btn-secondary">← Nouvelle analyse</button>
-      <button id="btn-export-pdf" class="btn-export"><span class="mono" style="font-size:11px;">PDF</span>Rapport</button>
-      <button id="btn-export" class="btn-export"><span class="mono" style="font-size:11px;">XLSX</span>Exporter</button>
-    </div>
-  </div>
+<div id="screen-report" class="ecran hidden">
+  <header class="entete entete-fixe">
+    <div class="logo"><svg class="logo-symbole" aria-hidden="true"><use href="#symbole"/></svg><span class="logo-nom">BALISE IA</span></div>
+    <nav class="entete-actions" aria-label="Actions du rapport">
+      <button type="button" id="btn-reset" class="btn btn-contour-clair btn-petit">Nouvelle analyse</button>
+      <button type="button" id="btn-export" class="btn btn-contour-clair btn-petit"><span>Exporter XLSX</span></button>
+      <button type="button" id="btn-export-pdf" class="btn btn-clair btn-petit"><span>Rapport PDF</span></button>
+    </nav>
+  </header>
 
-  <div style="max-width:940px; margin:0 auto; padding:44px 32px 80px; animation:bfade .5s ease both;">
-
-    <div style="display:flex; align-items:flex-end; justify-content:space-between; gap:24px; flex-wrap:wrap; padding-bottom:26px; border-bottom:1px solid #e2e1db;">
-      <div>
-        <div class="mono" style="font-size:11px; color:#8a8c94; text-transform:uppercase; letter-spacing:0.12em; margin-bottom:10px;">Rapport d'analyse budgétaire</div>
-        <h1 id="report-ville" style="font-size:38px; font-weight:700; letter-spacing:-0.02em; margin:0 0 8px; line-height:1;"></h1>
-        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-          <span id="report-cp" class="mono" style="font-size:12px; color:#1c1d21; background:#eceae4; padding:3px 8px;"></span>
-          <span style="font-size:13.5px; color:#565861;">Comparé à <button id="btn-peer-list" class="strate-link"></button></span>
-        </div>
-        <p id="peer-group-note" class="hidden" style="max-width:560px; margin:10px 0 0; font-size:12.5px; line-height:1.5; color:#92671a; background:#f4ecd8; padding:8px 12px;"></p>
-        <p id="context-note" class="hidden" style="max-width:560px; margin:8px 0 0; font-size:12.5px; line-height:1.5; color:#92671a; background:#f4ecd8; padding:8px 12px;"></p>
-        <p id="ranking-exclusion-note" class="hidden" style="max-width:560px; margin:8px 0 0; font-size:12.5px; line-height:1.5; color:#33353c; background:#eceae4; padding:8px 12px;"></p>
-      </div>
-      <div style="text-align:right;">
-        <div id="report-date" class="mono" style="font-size:11.5px; color:#9a9b9f;"></div>
-        <div style="display:flex; align-items:center; gap:6px; margin-top:8px; justify-content:flex-end;">
-          <input id="input-change-annee" class="field-input mono" style="width:76px; padding:6px 8px; font-size:12px;" inputmode="numeric" pattern="[0-9]{4}" maxlength="4">
-          <button id="btn-change-annee" class="btn-secondary" style="padding:6px 10px; font-size:12px;">Changer d'année</button>
-        </div>
-      </div>
-    </div>
-    <p id="annee-error" class="hidden" style="margin:10px 0 0; font-size:13px; color:#8f3826; text-align:right;"></p>
-
-    <div style="display:flex; gap:36px; align-items:center; padding:34px 0; border-bottom:1px solid #e2e1db; flex-wrap:wrap;">
-      <div style="display:flex; flex-direction:column; align-items:center; gap:14px; flex:none;">
-        <div id="score-donut" style="width:152px; height:152px; border-radius:999px; display:flex; align-items:center; justify-content:center;">
-          <div style="width:114px; height:114px; border-radius:999px; background:#f2f1ec; display:flex; flex-direction:column; align-items:center; justify-content:center;">
-            <span id="score-value" class="mono" style="font-size:40px; font-weight:600; line-height:1;"></span>
-            <span class="mono" style="font-size:11px; color:#8a8c94; margin-top:2px;">/ 100</span>
+  <main>
+    <section class="bandeau bandeau-rapport" aria-labelledby="report-ville">
+      <div class="conteneur">
+        <div class="rapport-tete">
+          <div class="rapport-identite">
+            <p class="surtitre">Rapport d’analyse budgétaire</p>
+            <h1 id="report-ville" class="titre-commune" tabindex="-1"></h1>
+            <p class="rapport-groupe"><span id="report-cp" class="chiffres"></span> Comparé à <button type="button" id="btn-peer-list" class="lien lien-clair" aria-haspopup="dialog"></button></p>
+          </div>
+          <div class="rapport-exercice">
+            <p id="report-date" class="chiffres"></p>
+            <div class="annee">
+              <label for="input-change-annee">Exercice</label>
+              <input id="input-change-annee" class="saisie saisie-nuit chiffres" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off">
+              <button type="button" id="btn-change-annee" class="btn btn-contour-clair btn-petit">Changer d’année</button>
+            </div>
+            <p id="annee-error" class="message message-nuit hidden" role="alert"></p>
           </div>
         </div>
-        <span id="score-label" class="mono" style="font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:0.06em; padding:5px 12px;"></span>
-      </div>
-      <div style="flex:1; min-width:280px;">
-        <div class="mono" style="font-size:11px; color:#8a8c94; text-transform:uppercase; letter-spacing:0.1em; margin-bottom:12px;">Indice d'efficacité budgétaire</div>
-        <p id="score-summary" style="font-size:16px; line-height:1.65; color:#33353c; margin:0;"></p>
-        <div id="sub-scores" class="sub-scores"></div>
-      </div>
-    </div>
 
-    <div style="padding:34px 0; border-bottom:1px solid #e2e1db;">
-      <div style="display:flex; align-items:baseline; justify-content:space-between; margin-bottom:6px; flex-wrap:wrap; gap:10px;">
-        <h2 style="font-size:19px; font-weight:700; letter-spacing:-0.01em; margin:0;">Évolution du score</h2>
-        <div style="display:flex; align-items:center; gap:8px;">
-          <select id="select-years" class="select-years">
-            <option value="3">3 ans</option>
-            <option value="5" selected>5 ans</option>
-            <option value="10">10 ans</option>
-          </select>
-          <button id="btn-evolution" class="btn-secondary">Voir l'évolution</button>
+        <div class="score">
+          <p class="score-chiffre"><span id="score-value" class="chiffres"></span><span class="score-sur">/100</span></p>
+          <div class="score-lecture">
+            <p id="score-label" class="score-verdict"></p>
+            <p id="score-summary" class="score-resume"></p>
+            <div id="sub-scores" class="sous-scores"></div>
+          </div>
+          <div id="score-echelle" class="echelle" aria-hidden="true"></div>
         </div>
       </div>
-      <p class="mono" style="font-size:11px; color:#9a9b9f; margin:0 0 14px;">Chargé à la demande — une requête par année (peut prendre 10-20s/an la première fois).</p>
-      <div id="evolution-loading" class="hidden mono" style="font-size:13px; color:#8a8c94; padding:20px 0;">Chargement…</div>
-      <div id="evolution-error" class="hidden" style="font-size:13.5px; color:#8f3826; padding:10px 0;"></div>
-      <div id="evolution-chart"></div>
-      <div id="evolution-table-wrap" style="overflow-x:auto;"></div>
-    </div>
+    </section>
 
-    <div style="padding:34px 0; border-bottom:1px solid #e2e1db;">
-      <div style="display:flex; align-items:baseline; justify-content:space-between; margin-bottom:22px;">
-        <h2 style="font-size:19px; font-weight:700; letter-spacing:-0.01em; margin:0;">Niveau de dépense par poste</h2>
-        <span class="mono" style="font-size:11px; color:#9a9b9f;">écart vs médiane de strate, distribution du groupe de comparaison</span>
+    <div class="conteneur">
+      <div class="notes">
+        <p id="peer-group-note" class="note hidden"></p>
+        <p id="context-note" class="note hidden"></p>
+        <p id="ranking-exclusion-note" class="note hidden"></p>
       </div>
-      <div id="categories-list"></div>
+
+      <section class="section" aria-labelledby="titre-postes">
+        <h2 id="titre-postes" class="titre-section">Les 7 postes de dépense</h2>
+        <p class="section-texte">Du plus gros dépassement au plus petit, en euros par habitant.</p>
+        <ul class="legende" aria-hidden="true">
+          <li><span class="cle cle-barre"></span>Cette commune</li>
+          <li><span class="cle cle-repere"></span>Médiane du groupe</li>
+          <li><span class="cle cle-depassement"></span>Dépassement, postes à surveiller ou en alerte</li>
+        </ul>
+        <div class="postes-tete" aria-hidden="true">
+          <span>Poste</span><span></span><span>Cette commune</span><span>Médiane du groupe</span><span>Écart</span>
+        </div>
+        <ol id="categories-list" class="postes"></ol>
+      </section>
+
+      <section id="health-section" class="section" aria-labelledby="titre-sante">
+        <h2 id="titre-sante" class="titre-section">Santé financière</h2>
+        <p class="section-texte">La commune a-t-elle les moyens de ses dépenses&nbsp;? Dépenser plus que ses voisines n’est pas en soi une mauvaise gestion si les recettes suivent. Ces deux indicateurs, utilisés par les chambres régionales des comptes, mesurent si la commune dégage assez d’épargne et si sa dette reste soutenable.</p>
+        <div id="health-list" class="sante"></div>
+      </section>
+
+      <section class="section" aria-labelledby="titre-evolution">
+        <div class="section-tete">
+          <h2 id="titre-evolution" class="titre-section">Évolution du score</h2>
+          <div class="evolution-choix">
+            <label for="select-years" class="sr">Période</label>
+            <select id="select-years" class="saisie chiffres">
+              <option value="3">3 ans</option>
+              <option value="5" selected>5 ans</option>
+              <option value="10">10 ans</option>
+            </select>
+            <button type="button" id="btn-evolution" class="btn btn-contour">Voir l’évolution</button>
+          </div>
+        </div>
+        <p class="section-texte">Chargé à la demande&nbsp;: une requête par année, 10 à 20&nbsp;secondes chacune la première fois.</p>
+        <p id="evolution-loading" class="attente-ligne hidden" role="status">Chargement…</p>
+        <p id="evolution-error" class="message hidden" role="alert"></p>
+        <div id="evolution-chart"></div>
+        <div id="evolution-table-wrap"></div>
+      </section>
+
+      <section id="marches-section" class="section" aria-labelledby="titre-marches">
+        <h2 id="titre-marches" class="titre-section">Marchés publics notables <span id="marches-count" class="compte chiffres"></span></h2>
+        <p class="section-texte">Marchés DECP&nbsp;les plus importants passés par la commune (montant ≥ seuil configuré), à titre d’information&nbsp;: ce n’est pas une comparaison à la strate.</p>
+        <p id="decp-coverage-note" class="note hidden"></p>
+        <div id="marches-list" class="marches"></div>
+      </section>
+
+      <section id="demographie-section" class="section" aria-labelledby="titre-demographie">
+        <h2 id="titre-demographie" class="titre-section">Contexte démographique</h2>
+        <p class="section-texte"><span id="demographie-millesime"></span>. Répartition par âge (INSEE), hors indice d’efficacité budgétaire&nbsp;: une population plus âgée ou plus jeune n’est ni un point fort ni un point de vigilance en soi, elle explique certains écarts de dépense (social, scolaire…).</p>
+        <div id="demographie-chart" class="ages"></div>
+      </section>
+
+      <section class="section points" aria-label="Points forts et points de vigilance">
+        <div>
+          <h2 class="titre-section titre-petit">Points de vigilance</h2>
+          <ul id="points-vigilance" class="points-liste"></ul>
+        </div>
+        <div>
+          <h2 class="titre-section titre-petit">Points forts</h2>
+          <ul id="points-forts" class="points-liste"></ul>
+        </div>
+      </section>
+
+      <footer class="pied">
+        <p>Sources&nbsp;: comptes individuels des communes (DGFiP/OFGL), marchés publics DECP, geo.api.gouv.fr. Ces écarts statistiques ne constituent pas, en eux-mêmes, la preuve d’une malversation&nbsp;: ce sont des pistes de vérification.</p>
+        <p id="data-freshness"></p>
+      </footer>
     </div>
-
-    <div id="health-section" style="padding:34px 0; border-bottom:1px solid #e2e1db;">
-      <div style="display:flex; align-items:baseline; justify-content:space-between; margin-bottom:6px; flex-wrap:wrap; gap:10px;">
-        <h2 style="font-size:19px; font-weight:700; letter-spacing:-0.01em; margin:0;">Santé financière</h2>
-        <span class="mono" style="font-size:11px; color:#9a9b9f;">la commune a-t-elle les moyens de ses dépenses ?</span>
-      </div>
-      <p style="max-width:720px; font-size:13.5px; line-height:1.55; color:#565861; margin:0 0 18px;">Dépenser plus que ses voisines n'est pas en soi une mauvaise gestion si les recettes suivent. Ces deux indicateurs, utilisés par les chambres régionales des comptes, mesurent si la commune dégage assez d'épargne et si sa dette reste soutenable.</p>
-      <div id="health-list"></div>
-    </div>
-
-    <div id="marches-section" style="padding:34px 0; border-bottom:1px solid #e2e1db;">
-      <div style="display:flex; align-items:baseline; gap:12px; margin-bottom:22px;">
-        <h2 style="font-size:19px; font-weight:700; letter-spacing:-0.01em; margin:0;">Marchés publics notables</h2>
-        <span id="marches-count" class="mono" style="font-size:12px; color:#8f3826; background:#f3e2dc; padding:2px 8px;"></span>
-      </div>
-      <p class="mono" style="font-size:11.5px; color:#9a9b9f; margin:-10px 0 18px;">Marchés DECP les plus importants passés par la commune (montant ≥ seuil configuré), à titre d'information — pas une comparaison à la strate.</p>
-      <p id="decp-coverage-note" class="hidden" style="max-width:720px; margin:-6px 0 18px; font-size:12.5px; line-height:1.5; color:#92671a; background:#f4ecd8; padding:8px 12px;"></p>
-      <div id="marches-list" style="display:grid; grid-template-columns:1fr 1fr; gap:16px;"></div>
-    </div>
-
-    <div id="demographie-section" style="padding:34px 0; border-bottom:1px solid #e2e1db;">
-      <div style="display:flex; align-items:baseline; justify-content:space-between; margin-bottom:6px; flex-wrap:wrap; gap:10px;">
-        <h2 style="font-size:19px; font-weight:700; letter-spacing:-0.01em; margin:0;">Contexte démographique</h2>
-        <span id="demographie-millesime" class="mono" style="font-size:11px; color:#9a9b9f;"></span>
-      </div>
-      <p class="mono" style="font-size:11px; color:#9a9b9f; margin:0 0 18px;">Répartition par âge (INSEE) — informatif, hors indice d'efficacité budgétaire : une population plus âgée ou plus jeune n'est ni un point fort ni un point de vigilance en soi, ça explique certains écarts de dépense (social, scolaire...).</p>
-      <div id="demographie-chart"></div>
-    </div>
-
-    <div style="display:grid; grid-template-columns:1fr 1fr; gap:36px; padding:34px 0;">
-      <div>
-        <h3 style="font-size:15px; font-weight:700; margin:0 0 16px; display:flex; align-items:center; gap:8px;"><span style="width:9px; height:9px; background:#2f5540; display:inline-block;"></span>Points forts</h3>
-        <div id="points-forts" style="display:flex; flex-direction:column; gap:12px;"></div>
-      </div>
-      <div>
-        <h3 style="font-size:15px; font-weight:700; margin:0 0 16px; display:flex; align-items:center; gap:8px;"><span style="width:9px; height:9px; background:#a5432f; display:inline-block;"></span>Points de vigilance</h3>
-        <div id="points-vigilance" style="display:flex; flex-direction:column; gap:12px;"></div>
-      </div>
-    </div>
-
-    <p class="mono" style="font-size:11px; line-height:1.6; color:#a8a9af; margin:24px 0 0; padding-top:20px; border-top:1px solid #e2e1db;">Sources&nbsp;: comptes individuels des communes (DGFiP/OFGL), marchés publics DECP, geo.api.gouv.fr. Ces écarts statistiques ne constituent pas, en eux-mêmes, la preuve d'une malversation : ce sont des pistes de vérification.</p>
-    <p id="data-freshness" class="mono" style="font-size:10.5px; line-height:1.6; color:#c1c2c7; margin:6px 0 0;"></p>
-
-  </div>
+  </main>
 </div>
 
 <!-- ============ CLASSEMENT NATIONAL ============ -->
-<div id="screen-classement" class="hidden">
-  <div style="position:sticky; top:0; z-index:5; display:flex; align-items:center; justify-content:space-between; padding:14px 32px; background:#fff; border-bottom:1px solid #e2e1db;">
-    <div style="display:flex; align-items:center; gap:11px;">
-      <div class="logo-diamond" style="width:20px; height:20px;"></div>
-      <span style="font-size:15px; font-weight:700;">Balise&nbsp;IA</span>
-    </div>
-    <button id="btn-classement-back" class="btn-secondary">← Nouvelle analyse</button>
-  </div>
+<div id="screen-classement" class="ecran hidden">
+  <header class="entete entete-fixe">
+    <div class="logo"><svg class="logo-symbole" aria-hidden="true"><use href="#symbole"/></svg><span class="logo-nom">BALISE IA</span></div>
+    <nav class="entete-actions" aria-label="Navigation">
+      <button type="button" id="btn-classement-back" class="btn btn-contour-clair btn-petit">Nouvelle analyse</button>
+    </nav>
+  </header>
 
-  <div style="max-width:980px; margin:0 auto; padding:44px 32px 80px;">
-
-    <div style="padding-bottom:22px; border-bottom:1px solid #e2e1db; margin-bottom:28px;">
-      <div class="mono" style="font-size:11px; color:#8a8c94; text-transform:uppercase; letter-spacing:0.12em; margin-bottom:10px;">Calcul en masse</div>
-      <h1 style="font-size:32px; font-weight:700; letter-spacing:-0.02em; margin:0 0 10px;">Classement national</h1>
-      <p style="font-size:14.5px; line-height:1.6; color:#565861; margin:0 0 14px; max-width:680px;">Communes de plus de 10 000 habitants, calculées en masse avec la même méthode que l'analyse individuelle. Un écart par rapport au groupe de comparaison n'est pas, en lui-même, la preuve d'une malversation — ce sont des pistes de vérification.</p>
-      <p id="classement-coverage" class="mono" style="font-size:11px; color:#9a9b9f; margin:0;"></p>
-    </div>
-
-    <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; margin-bottom:18px;">
-      <h2 style="font-size:17px; font-weight:700; margin:0;">Palmarès national</h2>
-      <div style="display:flex; gap:8px;">
-        <button type="button" class="btn-secondary classement-tri-btn" data-tri="asc" style="font-size:12px; padding:7px 12px;">Pires scores en tête</button>
-        <button type="button" class="btn-secondary classement-tri-btn" data-tri="desc" style="font-size:12px; padding:7px 12px;">Meilleurs scores en tête</button>
+  <main>
+    <section class="bandeau">
+      <div class="conteneur">
+        <h1 class="titre-geant" tabindex="-1">Classement national</h1>
+        <p class="chapo">Communes de plus de 10&nbsp;000&nbsp;habitants, calculées en masse avec la même méthode que l’analyse individuelle. Un écart par rapport au groupe de comparaison n’est pas, en lui-même, la preuve d’une malversation&nbsp;: ce sont des pistes de vérification.</p>
+        <div id="classement-coverage" class="couverture"></div>
       </div>
-    </div>
-    <div id="classement-national-list" style="border:1px solid #e2e1db; background:#fff;"></div>
+    </section>
 
-    <div style="margin:44px 0 18px;">
-      <h2 style="font-size:17px; font-weight:700; margin:0 0 6px;">Explorer par région</h2>
-      <p class="mono" style="font-size:11.5px; color:#9a9b9f; margin:0;" id="classement-breadcrumb">France</p>
-    </div>
-    <div id="classement-drilldown"></div>
+    <div class="conteneur">
+      <section class="section" aria-labelledby="titre-palmares">
+        <div class="section-tete">
+          <h2 id="titre-palmares" class="titre-section">Palmarès national</h2>
+          <div class="tri" role="group" aria-label="Ordre du palmarès">
+            <button type="button" class="classement-tri-btn" data-tri="asc" aria-pressed="true">Pires scores en tête</button>
+            <button type="button" class="classement-tri-btn" data-tri="desc" aria-pressed="false">Meilleurs scores en tête</button>
+          </div>
+        </div>
+        <div id="classement-national-list"></div>
+      </section>
 
-  </div>
+      <section class="section" aria-labelledby="titre-regions">
+        <h2 id="titre-regions" class="titre-section">Explorer par région</h2>
+        <nav id="classement-breadcrumb" class="fil" aria-label="Niveau affiché">France</nav>
+        <div id="classement-drilldown"></div>
+      </section>
+    </div>
+  </main>
 </div>
 
-<!-- ============ MODAL LISTE DES COMMUNES COMPARÉES ============ -->
-<div id="modal-peers" class="modal-backdrop hidden">
-  <div class="modal-box">
-    <div class="modal-header">
-      <span style="font-size:15px; font-weight:700;">Communes du groupe de comparaison</span>
-      <button id="modal-peers-close" class="modal-close">✕</button>
+<!-- ============ LISTE DES COMMUNES COMPARÉES ============ -->
+<dialog id="modal-peers" class="fenetre" aria-labelledby="titre-fenetre">
+  <div class="fenetre-boite">
+    <div class="fenetre-tete">
+      <h2 id="titre-fenetre" class="titre-section titre-petit">Communes comparées</h2>
+      <button type="button" id="modal-peers-close" class="btn btn-contour btn-petit">Fermer</button>
     </div>
-    <div class="modal-body">
-      <div id="modal-peers-list"></div>
-    </div>
+    <ul id="modal-peers-list" class="fenetre-liste" tabindex="0" aria-label="Communes du groupe de comparaison"></ul>
   </div>
-</div>
+</dialog>
 
 <script src="/map.js"></script>
 <script src="/app.js"></script>

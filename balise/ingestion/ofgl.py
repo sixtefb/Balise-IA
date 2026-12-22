@@ -24,7 +24,7 @@ pour valider/corriger ces alias au fil de l'eau.
 from __future__ import annotations
 
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from balise.config import (
     OFGL_AGGREGATE_ALIASES,
@@ -310,6 +310,32 @@ def latest_exercice(code_insee: str, dataset: str = "communes", settings: Settin
     return max(years) if years else None
 
 
+def _peer_group_where_clauses(strate_value: str, exercice: int | None) -> list[str]:
+    """Une clause `where` par agrégat suivi (voir get_peer_group_financial_data)."""
+    base_where = f'tranche_population="{strate_value}" and type_de_budget="{OFGL_BUDGET_PRINCIPAL_LABEL}"'
+    if exercice is not None:
+        base_where += f" and year(exer)={int(exercice)}"
+    return [f'{base_where} and agregat="{label}"' for label in OFGL_AGGREGATE_QUERY_LABELS.values()]
+
+
+def peer_group_is_cached(
+    strate_value: str, exercice: int, dataset: str = "communes", settings: Settings = SETTINGS
+) -> bool:
+    """True si les comptes de toute la strate pour cet exercice sont déjà en cache et encore valables.
+
+    Permet de se servir d'un exercice déjà chargé sans risquer de déclencher
+    les 10-15 s de requêtes nationales d'un exercice qui ne l'est pas.
+    """
+    dataset_id = _dataset_id(dataset, settings)
+    con = get_connection(settings)
+    plus_ancien_valable = datetime.now(timezone.utc) - timedelta(days=settings.cache_ttl_days)
+    for where in _peer_group_where_clauses(strate_value, exercice):
+        fetched_at = read_query_cache_timestamp(con, f"ofgl:{dataset_id}:{where}")
+        if fetched_at is None or fetched_at < plus_ancien_valable:
+            return False
+    return True
+
+
 def get_peer_group_financial_data(
     strate_value: str,
     exercice: int | None = None,
@@ -335,12 +361,9 @@ def get_peer_group_financial_data(
     constaté en direct).
     """
     dataset_id = _dataset_id(dataset, settings)
-    base_where = f'tranche_population="{strate_value}" and type_de_budget="{OFGL_BUDGET_PRINCIPAL_LABEL}"'
-    if exercice is not None:
-        base_where += f" and year(exer)={int(exercice)}"
     records: list[dict] = []
-    for label in OFGL_AGGREGATE_QUERY_LABELS.values():
-        records.extend(_fetch_cached(dataset_id, f'{base_where} and agregat="{label}"', settings))
+    for where in _peer_group_where_clauses(strate_value, exercice):
+        records.extend(_fetch_cached(dataset_id, where, settings))
     by_commune = _pivot_records(records, exercice=exercice)
 
     peers = list(by_commune.values())

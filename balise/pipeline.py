@@ -45,6 +45,7 @@ __all__ = [
     "peer_group_note",
     "run_audit",
     "run_history",
+    "statuses_by_exercice",
     "strate_label",
 ]
 
@@ -61,6 +62,8 @@ CONTEXT_REVENU_TRANCHE_GAP = 2
 # (~10-15s non cachée). Chargé à la demande côté interface (bouton "Voir
 # l'évolution"), pas automatiquement à chaque audit.
 MAX_HISTORY_YEARS = 10
+# Nombre maximal de colonnes de la grille de couverture du PDF.
+MAX_COVER_YEARS = 5
 
 
 class AuditError(Exception):
@@ -428,6 +431,7 @@ def run_history(
                         "commune_par_habitant": it.commune_par_habitant,
                         "peer_median_par_habitant": it.peer_median_par_habitant,
                         "delta_pct": it.delta_pct,
+                        "qualification": it.qualification,
                     }
                     for it in card.items
                 ],
@@ -439,6 +443,43 @@ def run_history(
         "commune": {"nom": commune.nom, "code_insee": commune.code_insee},
         "years": points,
     }
+
+
+def statuses_by_exercice(result: AuditResult, settings: Settings = SETTINGS) -> list[dict]:
+    """Statut de chaque poste pour l'exercice du rapport et les précédents déjà chargés.
+
+    Alimente la grille de couverture du PDF, du plus ancien au plus récent.
+    Même calcul que `run_audit`/`run_history` (`score_commune` ou
+    `score_commune_custom`), mais sans jamais appeler le réseau : on remonte
+    les exercices un par un et on s'arrête au premier qui n'est pas en cache.
+    Le bouton "Voir l'évolution" est ce qui les charge.
+
+    Les postes hors score ("entretien") ne figurent que dans l'exercice du
+    rapport : ce sont des cumuls de marchés, pas des dépenses annuelles.
+    """
+    from balise.ingestion import ofgl  # import tardif : évite un cycle avec balise.scoring
+
+    card = result.score_card
+    points = [{"exercice": card.exercice, "statuts": {it.key: it.qualification for it in card.items}}]
+    if card.exercice is None:
+        return points
+    pairs_choisis = [p.code_insee for p in card.peers] + list(card.custom_peer_unavailable)
+    for exercice in range(card.exercice - 1, card.exercice - MAX_COVER_YEARS, -1):
+        try:
+            if card.custom_peer_group:
+                precedente = score_commune_custom(card.code_insee, pairs_choisis, exercice=exercice, settings=settings)
+            else:
+                donnees = ofgl.get_financial_data(card.code_insee, exercice=exercice, settings=settings)
+                strate = (donnees or {}).get("strate")
+                if not strate or not ofgl.peer_group_is_cached(strate, exercice, settings=settings):
+                    break
+                precedente = score_commune(card.code_insee, exercice=exercice, settings=settings)
+        except ScoringError:
+            break
+        points.append(
+            {"exercice": exercice, "statuts": {it.key: it.qualification for it in precedente.items if it.in_score}}
+        )
+    return points[::-1]
 
 
 def financial_health_to_dict(health: FinancialHealth | None) -> dict | None:

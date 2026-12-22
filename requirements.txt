@@ -3,3 +3,4 @@ duckdb>=1.0
 flask>=3.0
 gunicorn>=22.0
 fpdf2>=2.8
+fonttools>=4.34

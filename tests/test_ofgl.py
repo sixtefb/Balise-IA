@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timezone
 
 import pytest
@@ -122,6 +123,24 @@ def test_get_peer_group_financial_data_without_geo_filter_includes_all(fake_fetc
 
     codes = {p["code_insee"] for p in peers}
     assert codes == {"27681", "27100", "75056"}
+
+
+def test_peer_group_is_cached_only_after_the_whole_group_was_fetched(fake_fetch, settings_with_tmp_cache):
+    assert not ofgl.peer_group_is_cached("20000-49999", 2023, settings=settings_with_tmp_cache)
+    assert fake_fetch == []  # la question elle-même ne déclenche aucune requête
+
+    ofgl.get_peer_group_financial_data("20000-49999", exercice=2023, settings=settings_with_tmp_cache)
+
+    assert ofgl.peer_group_is_cached("20000-49999", 2023, settings=settings_with_tmp_cache)
+    assert not ofgl.peer_group_is_cached("20000-49999", 2022, settings=settings_with_tmp_cache)
+    assert not ofgl.peer_group_is_cached("10000-19999", 2023, settings=settings_with_tmp_cache)
+
+
+def test_peer_group_is_cached_ignores_expired_entries(fake_fetch, settings_with_tmp_cache):
+    ofgl.get_peer_group_financial_data("20000-49999", exercice=2023, settings=settings_with_tmp_cache)
+    expire = dataclasses.replace(settings_with_tmp_cache, cache_ttl_days=0)
+
+    assert not ofgl.peer_group_is_cached("20000-49999", 2023, settings=expire)
 
 
 def test_describe_schema(fake_fetch, settings_with_tmp_cache):

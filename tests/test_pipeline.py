@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import dataclasses
+from types import SimpleNamespace
+
+import pytest
+
 from balise import pipeline
 from balise.config import SETTINGS
-from balise.scoring import CommuneScoreCard, ContextInfo
+from balise.ingestion import ofgl
+from balise.scoring import CommuneScoreCard, ContextInfo, PeerCommune, SpendingItemScore
 
 
 def _card(
@@ -207,3 +213,83 @@ def test_context_note_combines_multiple_mismatches():
     note = pipeline.context_note(card)
     assert "touristique" in note
     assert "quartier prioritaire" in note
+
+
+def _item(key: str, qualification: str, in_score: bool = True) -> SpendingItemScore:
+    return SpendingItemScore(
+        key=key,
+        label=key,
+        commune_par_habitant=100.0,
+        peer_median_par_habitant=100.0,
+        peer_count=10,
+        peer_values=(90.0, 110.0),
+        delta_pct=0.0,
+        z_score=0.0,
+        qualification=qualification,
+        item_score=50,
+        in_score=in_score,
+    )
+
+
+def _card_with_items(exercice: int, dette: str, **overrides) -> CommuneScoreCard:
+    items = (_item("encours_de_dette", dette), _item("entretien", "conforme", in_score=False))
+    return dataclasses.replace(_card(**overrides), exercice=exercice, items=items)
+
+
+@pytest.fixture
+def cached_years(monkeypatch):
+    """Simule un cache qui contient 2021, 2023 et 2024 (2022 manque), rapport sur 2025."""
+    demandes = []
+    monkeypatch.setattr(ofgl, "get_financial_data", lambda *a, **k: {"strate": "20000-49999"})
+    monkeypatch.setattr(ofgl, "peer_group_is_cached", lambda strate, exercice, **k: exercice in (2021, 2023, 2024))
+
+    def fake_score(code_insee, exercice, settings):
+        demandes.append(exercice)
+        return _card_with_items(exercice, "alerte" if exercice == 2024 else "a_surveiller")
+
+    monkeypatch.setattr(pipeline, "score_commune", fake_score)
+    return demandes
+
+
+def test_statuses_by_exercice_stops_at_the_first_year_not_in_cache(cached_years):
+    result = SimpleNamespace(score_card=_card_with_items(2025, "conforme"))
+
+    points = pipeline.statuses_by_exercice(result)
+
+    # 2022 n'est pas en cache : ni requête, ni trou dans la grille, même si 2021 y est.
+    assert [p["exercice"] for p in points] == [2023, 2024, 2025]
+    assert [p["statuts"]["encours_de_dette"] for p in points] == ["a_surveiller", "alerte", "conforme"]
+    assert cached_years == [2024, 2023]
+
+
+def test_statuses_by_exercice_shows_entretien_only_for_the_report_year(cached_years):
+    points = pipeline.statuses_by_exercice(SimpleNamespace(score_card=_card_with_items(2025, "conforme")))
+
+    assert ["entretien" in p["statuts"] for p in points] == [False, False, True]
+
+
+def test_statuses_by_exercice_never_exceeds_the_cover_grid(cached_years, monkeypatch):
+    monkeypatch.setattr(ofgl, "peer_group_is_cached", lambda *a, **k: True)
+
+    points = pipeline.statuses_by_exercice(SimpleNamespace(score_card=_card_with_items(2025, "conforme")))
+
+    assert [p["exercice"] for p in points] == [2021, 2022, 2023, 2024, 2025]
+
+
+def test_statuses_by_exercice_keeps_the_same_custom_group(monkeypatch):
+    groupes = []
+
+    def fake_custom(code_insee, pairs, exercice, settings):
+        groupes.append((exercice, pairs))
+        if exercice == 2023:
+            raise pipeline.ScoringError("pas de compte")
+        return _card_with_items(exercice, "efficient", custom_peer_group=True)
+
+    monkeypatch.setattr(pipeline, "score_commune_custom", fake_custom)
+    card = _card_with_items(2025, "conforme", custom_peer_group=True, custom_peer_unavailable=("76540",))
+    card = dataclasses.replace(card, peers=(PeerCommune(code_insee="27229", nom="Évreux", population=47000.0),))
+
+    points = pipeline.statuses_by_exercice(SimpleNamespace(score_card=card))
+
+    assert [p["exercice"] for p in points] == [2024, 2025]
+    assert groupes == [(2024, ["27229", "76540"]), (2023, ["27229", "76540"])]

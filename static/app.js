@@ -1,17 +1,32 @@
 'use strict';
 
-const QUALITY_STYLE = {
-  alerte: { color: '#8f3826', bg: '#f3e2dc', bar: '#a5432f', text: 'Alerte' },
-  a_surveiller: { color: '#92671a', bg: '#f4ecd8', bar: '#a9791f', text: 'À surveiller' },
-  conforme: { color: '#565861', bg: '#eceae4', bar: '#565861', text: 'Conforme' },
-  efficient: { color: '#2f5540', bg: '#e6efe9', bar: '#2f5540', text: 'Efficient' },
-  donnee_absente: { color: '#9a9b9f', bg: '#eceae4', bar: '#d8d7d2', text: 'Donnée indisponible' },
+// Mot affiché pour chaque statut de poste. La forme et la couleur qui vont avec
+// sont dans styles.css (.forme-<statut>, .statut-<statut>) et dans les tracés
+// d'index.html ; les seuils sont ceux de balise/scoring, rien n'est requalifié ici.
+const STATUTS = {
+  alerte: 'Alerte',
+  a_surveiller: 'À surveiller',
+  conforme: 'Conforme',
+  efficient: 'Efficient',
+  donnee_absente: 'Donnée indisponible',
 };
+const FORMES = ['alerte', 'a_surveiller', 'conforme', 'efficient'];
+// Seuls ces deux statuts allument l'orange : le poste dépasse la norme.
+const AU_DESSUS = new Set(['alerte', 'a_surveiller']);
 
-const VERDICT_STYLE = {
-  Efficace: { color: '#2f5540', bg: '#e6efe9' },
-  Vigilance: { color: '#92671a', bg: '#f4ecd8' },
-  Alerte: { color: '#a5432f', bg: '#f3e2dc' },
+// Repères de l'échelle du score, repris de balise/scoring (_verdict).
+const SEUIL_VIGILANCE = 45;
+const SEUIL_EFFICACE = 70;
+
+// Libellés courts de la grille par exercice (mêmes mots que la couverture du PDF).
+const LIBELLES_COURTS = {
+  charges_de_fonctionnement: 'Fonctionnement',
+  charges_de_personnel: 'Personnel',
+  achats_et_charges_externes: 'Achats externes',
+  depenses_d_equipement: 'Équipement',
+  encours_de_dette: 'Dette',
+  subventions_associations: 'Associations',
+  entretien: 'Entretien',
 };
 
 const LOADING_LABELS = [
@@ -35,26 +50,35 @@ let loadingTimer = null;
 
 function showScreen(name) {
   Object.entries(screens).forEach(([key, el]) => el.classList.toggle('hidden', key !== name));
+  // On repart du haut, et le titre reçoit le focus : la navigation au clavier et
+  // les lecteurs d'écran suivent le changement d'écran.
+  window.scrollTo(0, 0);
+  screens[name].querySelector('h1')?.focus({ preventScroll: true });
+}
+
+function nombre(v, options) {
+  // L'espace fine insécable de toLocaleString n'existe pas dans Archivo.
+  return v.toLocaleString('fr-FR', options).replace(/\u202f/g, '\u00a0').replace('-', '−');
+}
+
+function absent(v) {
+  return v === null || v === undefined;
 }
 
 function fmtEur(v) {
-  if (v === null || v === undefined) return 'n/d';
-  return Math.round(v).toLocaleString('fr-FR') + ' €';
-}
-
-function fmtEurHab(v) {
-  return v === null || v === undefined ? 'donnée indisponible' : `${fmtEur(v)}/hab`;
+  if (absent(v)) return 'n/d';
+  return nombre(Math.round(v)) + '\u00a0€';
 }
 
 function fmtPct(v) {
-  if (v === null || v === undefined) return 'n/d';
+  if (absent(v)) return 'n/d';
   const pct = Math.round(v * 100);
-  return (pct >= 0 ? '+' : '−') + Math.abs(pct) + '%';
+  return (pct >= 0 ? '+' : '−') + nombre(Math.abs(pct)) + '\u00a0%';
 }
 
 function fmtPop(v) {
-  if (v === null || v === undefined) return 'n/d';
-  return Math.round(v).toLocaleString('fr-FR') + ' hab.';
+  if (absent(v)) return 'n/d';
+  return nombre(Math.round(v)) + '\u00a0hab.';
 }
 
 function fmtDate(iso) {
@@ -69,16 +93,47 @@ function buildFreshnessLine(freshness) {
   if (!freshness) return '';
   const parts = [
     freshness.ofgl && `comptes OFGL récupérés le ${fmtDate(freshness.ofgl)}`,
-    freshness.decp_marches && `marchés DECP récupérés le ${fmtDate(freshness.decp_marches)}`,
+    freshness.decp_marches && `marchés DECP\u00a0récupérés le ${fmtDate(freshness.decp_marches)}`,
     freshness.decp_entretien && `poste "Entretien" récupéré le ${fmtDate(freshness.decp_entretien)}`,
   ].filter(Boolean);
-  return parts.length ? `Fraîcheur des données — ${parts.join(' · ')}.` : '';
+  return parts.length ? `Fraîcheur des données : ${parts.join(', ')}.` : '';
 }
 
 function escapeHtml(str) {
   const div = document.createElement('div');
   div.textContent = str == null ? '' : String(str);
   return div.innerHTML;
+}
+
+/** Apostrophe typographique et espaces insécables, à l'affichage seulement
+ *  (la donnée n'est pas modifiée). */
+function typo(str) {
+  return str == null ? '' : String(str)
+    .replace(/(\p{L})'(?=\p{L})/gu, '$1’')
+    .replace(/(\d) (?=\d{3}(?!\d))/g, '$1\u00a0')
+    .replace(/ (?=[:;?!%»])/g, '\u00a0')
+    .replace(/« /g, '«\u00a0');
+}
+
+function texte(str) {
+  return escapeHtml(typo(str));
+}
+
+function setNote(id, contenu) {
+  const el = document.getElementById(id);
+  el.textContent = typo(contenu || '');
+  el.classList.toggle('hidden', !contenu);
+}
+
+function formeHtml(statut) {
+  // Donnée absente : pas de forme, l'emplacement reste vide pour garder l'alignement.
+  if (!FORMES.includes(statut)) return '<span class="forme"></span>';
+  return `<svg class="forme forme-${statut}" aria-hidden="true"><use href="#forme-${statut}"></use></svg>`;
+}
+
+function statutHtml(statut) {
+  const cle = STATUTS[statut] ? statut : 'donnee_absente';
+  return `<span class="statut statut-${cle}">${STATUTS[cle]}</span>`;
 }
 
 // ---- Écran de saisie ----
@@ -99,25 +154,31 @@ document.getElementById('form-analyse').addEventListener('submit', (e) => {
 document.getElementById('btn-toggle-compare').addEventListener('click', () => {
   const section = document.getElementById('compare-section');
   section.classList.toggle('hidden');
+  document.getElementById('btn-toggle-compare').setAttribute('aria-expanded', String(!section.classList.contains('hidden')));
   if (!section.classList.contains('hidden') && !document.getElementById('compare-rows').children.length) {
     addCompareRow();
     addCompareRow();
   }
 });
 
-document.getElementById('btn-add-compare-row').addEventListener('click', () => addCompareRow());
+document.getElementById('btn-add-compare-row').addEventListener('click', () => {
+  addCompareRow().querySelector('.compare-nom').focus();
+});
 
 function addCompareRow(nom, cp) {
   const row = document.createElement('div');
   row.className = 'compare-row';
-  row.style.cssText = 'display:flex; gap:8px; margin-bottom:8px; align-items:center;';
   row.innerHTML = `
-    <input class="field-input compare-nom" placeholder="Ville" style="flex:2;" value="${nom ? escapeHtml(nom) : ''}">
-    <input class="field-input mono compare-cp" placeholder="Code postal" style="flex:1;" value="${cp ? escapeHtml(cp) : ''}">
-    <button type="button" class="btn-remove-compare mono" style="background:none; border:none; color:#8f3826; font-size:15px; cursor:pointer; padding:4px 9px;">×</button>
+    <input class="saisie compare-nom" placeholder="Commune" aria-label="Commune de comparaison" autocomplete="off" value="${nom ? escapeHtml(nom) : ''}">
+    <input class="saisie chiffres compare-cp" placeholder="Code postal" aria-label="Code postal de la commune de comparaison" inputmode="numeric" autocomplete="off" value="${cp ? escapeHtml(cp) : ''}">
+    <button type="button" class="retirer" aria-label="Retirer cette commune">×</button>
   `;
-  row.querySelector('.btn-remove-compare').addEventListener('click', () => row.remove());
+  row.querySelector('.retirer').addEventListener('click', () => {
+    row.remove();
+    document.getElementById('btn-add-compare-row').focus();
+  });
   document.getElementById('compare-rows').appendChild(row);
+  return row;
 }
 
 function readCompareRows() {
@@ -138,28 +199,20 @@ function buildAuditUrl(base, ville, cp, annee, compareTo) {
 // ---- Écran de chargement ----
 
 function startLoadingAnimation(ville, cp) {
-  document.getElementById('loading-subtitle').textContent = `${ville} · ${cp}`;
+  document.querySelector('#screen-loading h1').textContent = 'Analyse en cours';
+  document.getElementById('loading-subtitle').textContent = `${typo(ville)}, ${cp}`;
   document.getElementById('loading-error').classList.add('hidden');
   document.getElementById('btn-retry').classList.add('hidden');
+  document.getElementById('loading-bar').parentElement.classList.remove('hidden');
   const stepsEl = document.getElementById('loading-steps');
-  stepsEl.innerHTML = LOADING_LABELS.map((label, i) => `
-    <div style="display:flex; align-items:center; gap:12px; padding:9px 0;" data-step="${i}">
-      <span class="mono" style="width:19px; height:19px; border-radius:999px; display:flex; align-items:center; justify-content:center; font-size:11px; color:#fff; flex:none; background:#d8d7d2;"></span>
-      <span style="font-size:14px; color:#a8a9af;">${label}</span>
-    </div>
-  `).join('');
+  stepsEl.innerHTML = LOADING_LABELS.map((label) => `<li class="etape">${texte(label)}</li>`).join('');
 
   let step = 0;
   const render = () => {
     document.getElementById('loading-bar').style.width = `${(step / LOADING_LABELS.length) * 100}%`;
-    stepsEl.querySelectorAll('[data-step]').forEach((row, i) => {
-      const dot = row.querySelector('span.mono');
-      const label = row.querySelector('span:last-child');
-      const done = i < step;
-      const active = i === step;
-      dot.style.background = done ? '#2f5540' : (active ? '#2b3a4a' : '#d8d7d2');
-      dot.textContent = done ? '✓' : '';
-      label.style.color = done || active ? '#1c1d21' : '#a8a9af';
+    stepsEl.querySelectorAll('.etape').forEach((el, i) => {
+      el.classList.toggle('faite', i < step);
+      el.classList.toggle('en-cours', i === step);
     });
   };
   render();
@@ -200,10 +253,15 @@ async function runAnalyse(ville, cp, annee, compareTo) {
     showScreen('report');
   } catch (err) {
     stopLoadingAnimation();
+    document.querySelector('#screen-loading h1').textContent = 'Analyse interrompue';
+    document.getElementById('loading-steps').innerHTML = '';
+    document.getElementById('loading-bar').parentElement.classList.add('hidden');
     const errorEl = document.getElementById('loading-error');
-    errorEl.textContent = `Échec de l'analyse : ${err.message}`;
+    errorEl.textContent = typo(err.message);
     errorEl.classList.remove('hidden');
-    document.getElementById('btn-retry').classList.remove('hidden');
+    const retryEl = document.getElementById('btn-retry');
+    retryEl.classList.remove('hidden');
+    retryEl.focus();
   }
 }
 
@@ -221,7 +279,7 @@ document.getElementById('btn-change-annee').addEventListener('click', async () =
   const btn = document.getElementById('btn-change-annee');
   btn.disabled = true;
   const originalLabel = btn.textContent;
-  btn.textContent = '…';
+  btn.textContent = 'Chargement…';
   try {
     const url = buildAuditUrl('/api/audit', commune.nom, cp, yearRaw, lastCompareTo);
     const res = await fetch(url);
@@ -232,7 +290,7 @@ document.getElementById('btn-change-annee').addEventListener('click', async () =
     resetEvolutionSection();
     renderReport(data);
   } catch (err) {
-    errorEl.textContent = `Je n'ai pas accès aux données pour cette année : ${err.message}`;
+    errorEl.textContent = `Pas de données pour cette année : ${typo(err.message)}`;
     errorEl.classList.remove('hidden');
   } finally {
     btn.disabled = false;
@@ -244,14 +302,38 @@ document.getElementById('btn-retry').addEventListener('click', () => {
   showScreen('input');
 });
 
-// ---- Distribution du groupe de comparaison (mini histogramme SVG) ----
+// ---- Barres et répartition du groupe ----
 
-function renderDistributionSvg(peerValues, communeValue, color) {
-  if (!peerValues || peerValues.length === 0 || communeValue === null || communeValue === undefined) {
-    return '<p class="mono" style="font-size:11px; color:#9a9b9f; margin:6px 0;">Distribution indisponible.</p>';
-  }
+/** Étendue commune aux barres des postes, en multiples de la médiane. Le repère
+ *  tombe ainsi au même endroit sur chaque ligne. Bornée à 3 : au-delà, la barre
+ *  est coupée d'un trait (le chiffre exact reste écrit à côté). */
+function etendueBarres(categories) {
+  const ratios = categories
+    .filter((c) => c.in_score !== false && c.peer_median_par_habitant > 0 && !absent(c.commune_par_habitant))
+    .map((c) => c.commune_par_habitant / c.peer_median_par_habitant);
+  return Math.min(3, Math.max(2, ...ratios.map((r) => r * 1.04)));
+}
+
+/** Une barre bleu nuit, un repère fin à la norme. La partie qui la dépasse ne
+ *  passe en orange que si `depasse` est vrai (poste à surveiller ou en alerte). */
+function barreHtml(valeur, norme, depasse, etendue) {
+  if (absent(valeur) || absent(norme) || norme <= 0) return '<div class="barre" aria-hidden="true"></div>';
+  const ratio = Math.max(0, valeur / norme);
+  const place = (r) => ((Math.min(r, etendue) / etendue) * 100).toFixed(2);
+  const base = depasse ? Math.min(ratio, 1) : ratio;
+  return `<div class="barre" aria-hidden="true">
+    <span class="barre-base" style="width:${place(base)}%"></span>
+    ${depasse && ratio > 1 ? `<span class="barre-depassement" style="left:${place(1)}%; width:${(place(ratio) - place(1)).toFixed(2)}%"></span>` : ''}
+    <span class="barre-repere" style="left:${place(1)}%"></span>
+    ${ratio > etendue ? '<span class="barre-coupe"></span>' : ''}
+  </div>`;
+}
+
+function repartitionHtml(peerValues, communeValue, depasse, nbCommunes) {
+  const compte = `${nombre(nbCommunes)} commune${nbCommunes > 1 ? 's' : ''} comparée${nbCommunes > 1 ? 's' : ''}`;
+  if (!peerValues || peerValues.length === 0 || absent(communeValue)) return `<p>${compte}</p>`;
   const width = 400;
-  const height = 44;
+  const height = 72;
   const allValues = peerValues.concat([communeValue]);
   const min = Math.min(...allValues);
   const max = Math.max(...allValues);
@@ -267,139 +349,142 @@ function renderDistributionSvg(peerValues, communeValue, color) {
   const maxCount = Math.max(...counts, 1);
   const barW = width / bins;
   const bars = counts.map((c, i) => {
-    const h = (c / maxCount) * (height - 8);
-    const x = i * barW;
-    const y = height - h;
-    return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${Math.max(0, barW - 1).toFixed(2)}" height="${h.toFixed(2)}" fill="#e2e1db"></rect>`;
+    const h = (c / maxCount) * (height - 10);
+    return `<rect x="${(i * barW).toFixed(2)}" y="${(height - h).toFixed(2)}" width="${(barW - 1).toFixed(2)}" height="${h.toFixed(2)}"></rect>`;
   }).join('');
-  const markerX = ((communeValue - min) / span) * width;
-  const marker = `
-    <line x1="${markerX.toFixed(2)}" y1="0" x2="${markerX.toFixed(2)}" y2="${height}" stroke="${color}" stroke-width="2"></line>
-    <path d="M ${markerX - 4},0 L ${markerX + 4},0 L ${markerX},7 Z" fill="${color}"></path>
-  `;
-  return `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" style="width:100%; height:44px; display:block;">${bars}${marker}</svg>`;
+  const markerX = Math.min(width - 1, Math.max(1, ((communeValue - min) / span) * width)).toFixed(2);
+  return `<details class="repartition">
+    <summary>${compte}</summary>
+    <svg class="histogramme" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Répartition des communes comparées">${bars}<line x1="${markerX}" y1="0" x2="${markerX}" y2="${height}"${depasse ? ' class="depasse"' : ''}></line></svg>
+    <p class="repartition-legende">Répartition du groupe, de la valeur la plus basse à la plus haute. Le trait marque cette commune.</p>
+  </details>`;
 }
 
 // ---- Rendu du rapport ----
 
+/** Taille du nom de la commune : elle dépend de sa longueur et de son plus long morceau insécable. */
+function ajusterTitre(el, nom) {
+  const segments = nom.split(/(?<=[-\s])/).map((s) => s.trim().length);
+  el.style.setProperty('--segment', Math.max(6, ...segments));
+  el.style.setProperty('--taille', nom.length <= 12 ? '100px' : (nom.length <= 20 ? '76px' : '58px'));
+}
+
+function echelleHtml(score) {
+  const zones = [
+    { mot: 'Alerte', plage: `moins de ${SEUIL_VIGILANCE}`, largeur: SEUIL_VIGILANCE },
+    { mot: 'Vigilance', plage: `${SEUIL_VIGILANCE} à ${SEUIL_EFFICACE - 1}`, largeur: SEUIL_EFFICACE - SEUIL_VIGILANCE },
+    { mot: 'Efficace', plage: `${SEUIL_EFFICACE} et plus`, largeur: 100 - SEUIL_EFFICACE },
+  ];
+  return `<div class="echelle-piste">
+      <span class="echelle-valeur" style="width:${Math.max(0, Math.min(100, score.global))}%"></span>
+      <span class="echelle-coupe" style="left:${SEUIL_VIGILANCE}%"></span>
+      <span class="echelle-coupe" style="left:${SEUIL_EFFICACE}%"></span>
+    </div>
+    <div class="echelle-mots">${zones.map((z) => `<span style="width:${z.largeur}%"${z.mot === score.verdict ? ' class="actif"' : ''}><b>${z.mot}</b>${z.plage}</span>`).join('')}</div>`;
+}
+
+function posteHtml(c, etendue) {
+  const depasse = AU_DESSUS.has(c.qualification);
+  const horsScore = c.in_score === false;
+  const sansEcart = absent(c.delta_pct);
+  const ecart = fmtPct(c.delta_pct);
+  // Un montant DECP aberrant peut donner un écart à cinq chiffres : corps réduit.
+  const tailleEcart = sansEcart ? ' absent' : (ecart.length > 7 ? ' long' : '');
+  const horsEchelle = c.peer_median_par_habitant > 0 && c.commune_par_habitant / c.peer_median_par_habitant > etendue;
+  return `
+    <li class="poste">
+      <div class="poste-nom">
+        ${formeHtml(c.qualification)}
+        <div>
+          <h3 class="poste-titre">${texte(c.label)}</h3>
+          <p>${statutHtml(c.qualification)}${horsScore ? '<span class="statut hors-score">Hors score</span>' : ''}</p>
+        </div>
+      </div>
+      ${barreHtml(c.commune_par_habitant, c.peer_median_par_habitant, depasse, etendue)}
+      <p class="poste-valeur chiffres"><span class="etiquette">Cette commune</span>${fmtEur(c.commune_par_habitant)}<span class="sr"> par habitant</span></p>
+      <p class="poste-valeur poste-valeur-groupe chiffres"><span class="etiquette">Médiane du groupe</span>${fmtEur(c.peer_median_par_habitant)}<span class="sr"> par habitant, médiane du groupe</span></p>
+      <p class="poste-valeur poste-ecart chiffres${depasse ? ' depasse' : ''}${tailleEcart}">${ecart}<span class="sr"> d’écart</span></p>
+      <div class="poste-suite">
+        ${horsEchelle ? '<p>Barre coupée : l’écart dépasse l’échelle du graphique.</p>' : ''}
+        ${horsScore ? '<p>Affiché à titre d’information, n’entre pas dans le score. Source différente des 6 autres postes : cumul des marchés publics DECP\u00a0notifiés (voirie, espaces verts, bâtiments, nettoyage), pas une dépense annuelle. Donnée absente pour plus de la moitié des communes, et montants déclarés souvent égaux au plafond d’un accord-cadre, voire erronés.</p>' : ''}
+        ${repartitionHtml(c.peer_values, c.commune_par_habitant, depasse, c.peer_count)}
+      </div>
+    </li>`;
+}
+
 function renderReport(data) {
   const { commune, score, categories, marches_notables: marches } = data;
 
-  document.getElementById('report-ville').textContent = commune.nom;
+  const titreEl = document.getElementById('report-ville');
+  titreEl.textContent = typo(commune.nom);
+  ajusterTitre(titreEl, commune.nom);
   document.getElementById('report-cp').textContent = commune.codes_postaux[0] || '';
-  const peerBtn = document.getElementById('btn-peer-list');
-  peerBtn.textContent = data.custom_peer_group
-    ? `${data.peer_group_size} commune${data.peer_group_size > 1 ? 's' : ''} choisie${data.peer_group_size > 1 ? 's' : ''}${data.exercice ? ' (exercice ' + data.exercice + ')' : ''}`
+  const pluriel = data.peer_group_size > 1 ? 's' : '';
+  const exercice = data.exercice ? ` (exercice ${data.exercice})` : '';
+  document.getElementById('btn-peer-list').textContent = data.custom_peer_group
+    ? `${data.peer_group_size} commune${pluriel} choisie${pluriel}${exercice}`
     // Groupe de comparaison NATIONAL (toutes régions) : ne pas accoler la
     // région de la commune, qui laissait croire à un groupe régional.
-    : `${data.peer_group_size} communes de la même strate en France — ${data.strate_label}${data.exercice ? ' (exercice ' + data.exercice + ')' : ''}`;
-  const peerNoteEl = document.getElementById('peer-group-note');
-  const activeNote = data.custom_compare_note || data.peer_group_note;
-  if (activeNote) {
-    peerNoteEl.textContent = activeNote;
-    peerNoteEl.classList.remove('hidden');
-  } else {
-    peerNoteEl.classList.add('hidden');
-  }
-  const contextNoteEl = document.getElementById('context-note');
-  if (data.context_note) {
-    contextNoteEl.textContent = data.context_note;
-    contextNoteEl.classList.remove('hidden');
-  } else {
-    contextNoteEl.classList.add('hidden');
-  }
-  const exclusionNoteEl = document.getElementById('ranking-exclusion-note');
-  if (data.ranking_exclusion_note) {
-    exclusionNoteEl.textContent = `Hors classement national : ${data.ranking_exclusion_note}`;
-    exclusionNoteEl.classList.remove('hidden');
-  } else {
-    exclusionNoteEl.classList.add('hidden');
-  }
-  document.getElementById('report-date').innerHTML = `Analyse du<br>${fmtDate(data.generated_at)}`;
+    : typo(`${data.peer_group_size} communes de la même strate en France, ${data.strate_label}${exercice}`);
+  setNote('peer-group-note', data.custom_compare_note || data.peer_group_note);
+  setNote('context-note', data.context_note);
+  setNote('ranking-exclusion-note', data.ranking_exclusion_note && `Hors classement national : ${data.ranking_exclusion_note}`);
+  document.getElementById('report-date').textContent = `Analyse du ${fmtDate(data.generated_at)}`;
   document.getElementById('input-change-annee').value = data.exercice || '';
   document.getElementById('annee-error').classList.add('hidden');
 
-  const vs = VERDICT_STYLE[score.verdict] || VERDICT_STYLE.Vigilance;
-  document.getElementById('score-donut').style.background =
-    `conic-gradient(${vs.color} 0 ${score.global}%, #e4e3de ${score.global}% 100%)`;
-  document.getElementById('score-value').textContent = score.global;
-  const scoreLabelEl = document.getElementById('score-label');
-  scoreLabelEl.textContent = score.verdict;
-  scoreLabelEl.style.color = vs.color;
-  scoreLabelEl.style.background = vs.bg;
-
-  document.getElementById('score-summary').textContent = buildSummary(data);
+  const scoreEl = document.getElementById('score-value');
+  scoreEl.textContent = score.global;
+  scoreEl.classList.toggle('trois', String(score.global).length > 2);
+  document.getElementById('score-label').textContent = score.verdict;
+  document.getElementById('score-echelle').innerHTML = echelleHtml(score);
+  document.getElementById('score-summary').textContent = typo(buildSummary(data));
   document.getElementById('sub-scores').innerHTML = subScoresHtml(data);
 
-  document.getElementById('categories-list').innerHTML = categories.map((c) => {
-    const qs = QUALITY_STYLE[c.qualification] || QUALITY_STYLE.donnee_absente;
-    const outOfScore = c.in_score === false;
-    return `
-      <div style="padding:16px 0; border-top:1px solid #eceae4;${outOfScore ? ' opacity:.85;' : ''}">
-        <div style="display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-bottom:8px;">
-          <span style="font-size:15px; font-weight:500;">${escapeHtml(c.label)}${outOfScore ? ' <span class="mono" style="font-size:10.5px; font-weight:600; color:#565861; background:#eceae4; padding:2px 7px; margin-left:6px; vertical-align:2px;">HORS SCORE</span>' : ''}</span>
-          <span class="mono" style="font-size:12px; font-weight:600; padding:3px 9px; text-align:center; color:${qs.color}; background:${qs.bg};">${fmtPct(c.delta_pct)}</span>
-        </div>
-        ${outOfScore ? `<p class="mono" style="font-size:10.5px; color:#9a9b9f; margin:0 0 8px; font-style:italic;">Affiché à titre d'information, n'entre pas dans le score. Source différente des 6 postes ci-dessus : cumul des marchés publics DECP notifiés (voirie, espaces verts, bâtiments, nettoyage), pas une dépense annuelle. Donnée absente pour plus de la moitié des communes, et montants déclarés souvent égaux au plafond d'un accord-cadre, voire erronés.</p>` : ''}
-        ${renderDistributionSvg(c.peer_values, c.commune_par_habitant, qs.bar)}
-        <div class="mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:#9a9b9f; margin-top:5px; flex-wrap:wrap; gap:6px;">
-          <span>médiane du groupe&nbsp;: ${fmtEurHab(c.peer_median_par_habitant)}</span>
-          <span style="color:${qs.color}; font-weight:600;">cette commune&nbsp;: ${fmtEurHab(c.commune_par_habitant)}</span>
-          <span>${c.peer_count} communes comparées</span>
-        </div>
-      </div>`;
-  }).join('');
+  // Du plus gros dépassement au plus petit ; les postes sans donnée à la fin.
+  const etendue = etendueBarres(categories);
+  document.getElementById('categories-list').innerHTML = [...categories]
+    .sort((a, b) => absent(a.delta_pct) - absent(b.delta_pct) || (b.delta_pct || 0) - (a.delta_pct || 0))
+    .map((c) => posteHtml(c, etendue))
+    .join('');
 
   renderMarkets(marches);
-  const coverageNoteEl = document.getElementById('decp-coverage-note');
-  if (data.decp_coverage_note) {
-    coverageNoteEl.textContent = data.decp_coverage_note;
-    coverageNoteEl.classList.remove('hidden');
-  } else {
-    coverageNoteEl.classList.add('hidden');
-  }
+  setNote('decp-coverage-note', data.decp_coverage_note);
   document.getElementById('data-freshness').textContent = buildFreshnessLine(data.data_freshness);
   renderDemographie(data.demographie);
   renderHealth(data.sante_financiere);
 
   const scored = categories.filter((c) => c.in_score !== false);
   const forts = scored.filter((c) => c.qualification === 'efficient' || (c.qualification === 'conforme' && (c.delta_pct || 0) <= 0));
-  const vigilance = scored.filter((c) => c.qualification === 'alerte' || c.qualification === 'a_surveiller');
+  const vigilance = scored.filter((c) => AU_DESSUS.has(c.qualification));
+  const pointHtml = (c, fin) => `<li>${formeHtml(c.qualification)}<div>${texte(c.label)} : <span class="chiffres">${fmtPct(c.delta_pct)}</span> par rapport à la médiane du groupe${fin}.${statutHtml(c.qualification)}</div></li>`;
 
-  document.getElementById('points-forts').innerHTML = (forts.length ? forts : [null]).map((c) => {
-    if (!c) return `<p style="margin:0; font-size:14px; line-height:1.55; color:#33353c;">Aucun poste nettement en dessous de la médiane du groupe cette année.</p>`;
-    return `<p style="margin:0; font-size:14px; line-height:1.55; color:#33353c;">${escapeHtml(c.label)} : ${fmtPct(c.delta_pct)} vs médiane du groupe.</p>`;
-  }).join('');
-
-  document.getElementById('points-vigilance').innerHTML = (vigilance.length ? vigilance : [null]).map((c) => {
-    if (!c) return `<p style="margin:0; font-size:14px; line-height:1.55; color:#33353c;">Aucun poste de dépense significativement au-dessus de la médiane du groupe.</p>`;
-    return `<p style="margin:0; font-size:14px; line-height:1.55; color:#33353c;">${escapeHtml(c.label)} : ${fmtPct(c.delta_pct)} vs médiane du groupe, à examiner.</p>`;
-  }).join('');
+  document.getElementById('points-forts').innerHTML = forts.length
+    ? forts.map((c) => pointHtml(c, '')).join('')
+    : '<li>Aucun poste nettement en dessous de la médiane du groupe cette année.</li>';
+  document.getElementById('points-vigilance').innerHTML = vigilance.length
+    ? vigilance.map((c) => pointHtml(c, ', à examiner')).join('')
+    : '<li>Aucun poste de dépense significativement au-dessus de la médiane du groupe.</li>';
 }
 
 function renderMarkets(marches) {
-  const marchesListEl = document.getElementById('marches-list');
   document.getElementById('marches-count').textContent = String(marches.length);
   document.getElementById('marches-section').style.display = marches.length ? '' : 'none';
-  marchesListEl.innerHTML = marches.map((m) => {
+  document.getElementById('marches-list').innerHTML = marches.map((m) => {
     const titulaires = (m.titulaires && m.titulaires.length) ? m.titulaires.join(', ') : 'Titulaire non renseigné';
-    const lotsBadge = m.lot_count > 1
-      ? `<span class="mono" style="font-size:10.5px; color:#565861; background:#eceae4; padding:2px 6px; margin-left:6px;">${m.lot_count} lots</span>`
-      : '';
-    const outlier = !!m.montant_exceptionnel;
+    const reperes = [m.reference && `Réf. ${m.reference}`, m.date_notification && fmtDate(m.date_notification), m.lot_count > 1 && `${m.lot_count} lots`].filter(Boolean).join(', ');
+    // Pas d'orange ici : un montant de cette taille est probablement une erreur
+    // de saisie de la source, pas une dépense au-dessus de la norme.
+    const inhabituel = !!m.montant_exceptionnel;
     return `
-    <div style="border:1px solid ${outlier ? '#a5432f' : '#e2e1db'}; background:#fff; padding:18px;">
-      <div style="display:flex; justify-content:space-between; align-items:baseline; gap:10px; margin-bottom:8px;">
-        <span style="font-size:14.5px; font-weight:600; line-height:1.35;">${escapeHtml(m.objet || 'Marché sans objet renseigné')}${lotsBadge}</span>
+    <article class="marche${inhabituel ? ' inhabituel' : ''}">
+      <h3 class="marche-objet">${texte(m.objet || 'Marché sans objet renseigné')}</h3>
+      <div class="marche-bas">
+        <p class="marche-detail">${texte(titulaires)}${reperes ? `<br>${texte(reperes)}` : ''}</p>
+        <p class="marche-montant chiffres">${fmtEur(m.montant)}</p>
       </div>
-      <div class="mono" style="font-size:12px; color:#33353c; display:flex; justify-content:space-between; gap:10px;">
-        <span>${escapeHtml(titulaires)}</span>
-        <span style="font-weight:600; white-space:nowrap; color:${outlier ? '#8f3826' : 'inherit'};">${fmtEur(m.montant)}</span>
-      </div>
-      <div class="mono" style="font-size:11px; color:#9a9b9f; margin-top:4px;">${m.reference ? 'Réf. ' + escapeHtml(m.reference) + ' · ' : ''}${m.date_notification || ''}</div>
-      ${outlier ? `<div class="mono" style="font-size:10.5px; color:#8f3826; background:#f3e2dc; padding:5px 8px; margin-top:8px;">⚠ Montant exceptionnel — supérieur au budget de fonctionnement annuel de la commune. Probablement une anomalie de saisie de la source ; à vérifier avant d'être pris au pied de la lettre.</div>` : ''}
-    </div>
-  `;
+      ${inhabituel ? '<p class="marche-alerte"><strong>Montant exceptionnel</strong>, supérieur au budget de fonctionnement annuel de la commune. Probablement une anomalie de saisie de la source, à vérifier avant d’être pris au pied de la lettre.</p>' : ''}
+    </article>`;
   }).join('');
 }
 
@@ -414,31 +499,24 @@ function renderDemographie(demographie) {
 
   const total = demographie.population_totale || 1;
   const maxPop = Math.max(...demographie.brackets.map((b) => b.population));
-  const rows = demographie.brackets.map((b) => {
+  document.getElementById('demographie-chart').innerHTML = demographie.brackets.map((b) => {
     const pct = (b.population / total) * 100;
     const width = maxPop ? (b.population / maxPop) * 100 : 0;
     return `
-      <div style="display:grid; grid-template-columns:110px 1fr auto; align-items:center; gap:14px; padding:6px 0;">
-        <span style="font-size:13px; color:#33353c;">${escapeHtml(b.label)}</span>
-        <div style="height:16px; background:#eceae4;"><div style="height:100%; width:${width}%; background:#2b3a4a;"></div></div>
-        <span class="mono" style="font-size:11.5px; color:#565861; width:120px; text-align:right;">${b.population.toLocaleString('fr-FR')} hab. (${pct.toFixed(0)}%)</span>
+      <div class="age">
+        <span class="age-nom">${texte(b.label)}</span>
+        <div class="age-piste" aria-hidden="true"><div class="age-barre" style="width:${width}%"></div></div>
+        <span class="age-valeur chiffres">${fmtPop(b.population)} <span>${pct.toFixed(0)}\u00a0%</span></span>
       </div>`;
   }).join('');
-
-  document.getElementById('demographie-chart').innerHTML = rows;
 }
 
 function fmtTaux(v) {
-  return v === null || v === undefined ? 'n/d' : `${(v * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`;
+  return absent(v) ? 'n/d' : `${nombre(v * 100, { maximumFractionDigits: 1 })}\u00a0%`;
 }
 
 function fmtAnnees(v) {
-  return v === null || v === undefined ? 'n/d' : `${v.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} an${v >= 2 ? 's' : ''}`;
-}
-
-function scoreColor(v) {
-  if (v === null || v === undefined) return '#9a9b9f';
-  return v < 45 ? VERDICT_STYLE.Alerte.color : (v >= 70 ? VERDICT_STYLE.Efficace.color : VERDICT_STYLE.Vigilance.color);
+  return absent(v) ? 'n/d' : `${nombre(v, { maximumFractionDigits: 1 })}\u00a0an${v >= 2 ? 's' : ''}`;
 }
 
 function subScoresHtml(data) {
@@ -446,17 +524,22 @@ function subScoresHtml(data) {
   if (s.depenses === undefined) return '';  // rapport calculé avant l'introduction des sous-scores
   const poids = Math.round((s.poids_sante_financiere ?? 0.5) * 100);
   const sante = s.sante_financiere;
+  const noteHtml = (v) => absent(v) ? 'n/d' : `${v}<span>/100</span>`;
   return `
-    <div class="sub-score">
-      <div class="k">Niveau de dépense</div>
-      <div class="v" style="color:${scoreColor(s.depenses)}">${s.depenses}<span style="font-size:12px; color:#8a8c94;"> /100</span></div>
-      <div class="d">6 postes comparés aux communes similaires (${100 - poids} % du score)</div>
+    <div>
+      <p class="sous-score-nom">Niveau de dépense</p>
+      <p class="sous-score-note chiffres">${noteHtml(s.depenses)}</p>
+      <p class="sous-score-detail">6 postes comparés aux communes similaires (${100 - poids}\u00a0% du score)</p>
     </div>
-    <div class="sub-score">
-      <div class="k">Santé financière</div>
-      <div class="v" style="color:${scoreColor(sante)}">${sante ?? 'n/d'}${sante !== null && sante !== undefined ? '<span style="font-size:12px; color:#8a8c94;"> /100</span>' : ''}</div>
-      <div class="d">${sante !== null && sante !== undefined ? `Épargne et endettement (${poids} % du score)` : 'Données OFGL indisponibles : le score repose sur le niveau de dépense seul'}</div>
+    <div>
+      <p class="sous-score-nom">Santé financière</p>
+      <p class="sous-score-note chiffres">${noteHtml(sante)}</p>
+      <p class="sous-score-detail">${absent(sante) ? 'Données OFGL indisponibles : le score repose sur le niveau de dépense seul' : `Épargne et endettement (${poids}\u00a0% du score)`}</p>
     </div>`;
+}
+
+function valeursHtml(lignes) {
+  return `<dl class="carte-valeurs">${lignes.map(([nom, valeur]) => `<div><dt>${nom}</dt><dd class="chiffres">${valeur}</dd></div>`).join('')}</dl>`;
 }
 
 function renderHealth(h) {
@@ -466,50 +549,51 @@ function renderHealth(h) {
     return;
   }
   section.style.display = '';
-  const tauxQs = QUALITY_STYLE[h.taux_epargne_qualification] || QUALITY_STYLE.donnee_absente;
-  const detteQs = QUALITY_STYLE[h.desendettement_qualification] || QUALITY_STYLE.donnee_absente;
   const plafond = h.plafond_desendettement_annees || 12;
   const annees = h.capacite_desendettement_annees;
-  // Jauge 0 -> 2 x plafond, repère au plafond national de référence.
-  const gaugeMax = plafond * 2;
-  const gaugeValue = h.epargne_brute_negative ? gaugeMax : Math.min(annees ?? 0, gaugeMax);
-  const detteValueText = h.epargne_brute_negative
-    ? 'épargne brute nulle ou négative : la commune ne dégage aucune ressource pour rembourser sa dette'
-    : fmtAnnees(annees);
+
+  // Taux d'épargne : le statut est écrit sans forme. Ici c'est une valeur BASSE
+  // qui alerte, un triangle vers le haut se lirait à l'envers (même raison que
+  // pour le score global) ; et rien ne « dépasse », donc pas d'orange.
+  const statutTaux = STATUTS[h.taux_epargne_qualification] || STATUTS.donnee_absente;
+  const medianeTaux = h.peer_taux_epargne_median;
+  const etendueTaux = medianeTaux > 0 ? Math.min(3, Math.max(2, ((h.taux_epargne_brute || 0) / medianeTaux) * 1.04)) : 2;
+
+  // Capacité de désendettement : jauge de 0 à 2 fois le plafond national, repère au plafond.
+  const anneesJauge = h.epargne_brute_negative ? plafond * 2.01 : annees;
+  const statutDette = STATUTS[h.desendettement_qualification] ? h.desendettement_qualification : 'donnee_absente';
 
   document.getElementById('health-list').innerHTML = `
-    <div style="padding:16px 0; border-top:1px solid #eceae4;">
-      <div style="display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-bottom:4px;">
-        <span style="font-size:15px; font-weight:500;">Taux d'épargne brute</span>
-        <span class="mono" style="font-size:12px; font-weight:600; padding:3px 9px; color:${tauxQs.color}; background:${tauxQs.bg};">${fmtTaux(h.taux_epargne_brute)}</span>
+    <article class="carte">
+      <h3 class="carte-titre">Taux d’épargne brute</h3>
+      <div class="carte-ligne">
+        <p class="carte-chiffre chiffres">${fmtTaux(h.taux_epargne_brute)}</p>
+        <p class="carte-statut"><span class="statut statut-mot">${statutTaux}</span></p>
       </div>
-      <p style="font-size:12.5px; color:#565861; margin:0 0 8px; line-height:1.5;">Part des recettes de fonctionnement qui reste une fois les dépenses courantes payées (pour rembourser la dette et investir). Plus c'est haut, mieux c'est.</p>
-      ${h.taux_epargne_brute !== null ? renderDistributionSvg(h.peer_taux_epargne_values, h.taux_epargne_brute, tauxQs.bar) : ''}
-      <div class="mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:#9a9b9f; margin-top:5px; flex-wrap:wrap; gap:6px;">
-        <span>médiane du groupe&nbsp;: ${fmtTaux(h.peer_taux_epargne_median)}</span>
-        <span style="color:${tauxQs.color}; font-weight:600;">cette commune&nbsp;: ${fmtTaux(h.taux_epargne_brute)} (${fmtEur(h.epargne_brute_par_habitant)}/hab sur ${fmtEur(h.recettes_fonctionnement_par_habitant)}/hab de recettes)</span>
+      <p class="carte-texte">Part des recettes de fonctionnement qui reste une fois les dépenses courantes payées, pour rembourser la dette et investir. Plus c’est haut, mieux c’est.</p>
+      ${barreHtml(h.taux_epargne_brute, medianeTaux, false, etendueTaux)}
+      <div class="graduation"><b style="left:${(100 / etendueTaux).toFixed(2)}%">médiane ${fmtTaux(medianeTaux)}</b></div>
+      ${valeursHtml([
+        ['Épargne brute', `${fmtEur(h.epargne_brute_par_habitant)}/hab.`],
+        ['Recettes de fonctionnement', `${fmtEur(h.recettes_fonctionnement_par_habitant)}/hab.`],
+      ])}
+      ${repartitionHtml(h.peer_taux_epargne_values, h.taux_epargne_brute, false, (h.peer_taux_epargne_values || []).length)}
+    </article>
+    <article class="carte">
+      <h3 class="carte-titre">Capacité de désendettement</h3>
+      <div class="carte-ligne">
+        <p class="carte-chiffre chiffres">${h.epargne_brute_negative ? 'Non soutenable' : fmtAnnees(annees)}</p>
+        <p class="carte-statut">${formeHtml(statutDette)}${statutHtml(statutDette)}</p>
       </div>
-    </div>
-    <div style="padding:16px 0; border-top:1px solid #eceae4;">
-      <div style="display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-bottom:4px;">
-        <span style="font-size:15px; font-weight:500;">Capacité de désendettement</span>
-        <span class="mono" style="font-size:12px; font-weight:600; padding:3px 9px; color:${detteQs.color}; background:${detteQs.bg};">${h.epargne_brute_negative ? 'non soutenable' : fmtAnnees(annees)}</span>
-      </div>
-      <p style="font-size:12.5px; color:#565861; margin:0 0 10px; line-height:1.5;">Nombre d'années d'épargne brute qu'il faudrait pour rembourser toute la dette. Plafond national de référence : ${plafond} ans pour les communes de plus de 10 000 habitants (loi de programmation des finances publiques 2018-2022).</p>
-      <div style="position:relative; height:14px; background:#eceae4;">
-        <div style="height:100%; width:${(gaugeValue / gaugeMax) * 100}%; background:${detteQs.bar};"></div>
-        <div style="position:absolute; top:-4px; bottom:-4px; left:50%; width:2px; background:#1c1d21;"></div>
-      </div>
-      <div class="mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:#9a9b9f; margin-top:5px; flex-wrap:wrap; gap:6px;">
-        <span>0 an</span>
-        <span style="color:#1c1d21;">plafond ${plafond} ans</span>
-        <span>${gaugeMax} ans et +</span>
-      </div>
-      <div class="mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:#9a9b9f; margin-top:6px; flex-wrap:wrap; gap:6px;">
-        <span>médiane du groupe&nbsp;: ${fmtAnnees(h.peer_capacite_desendettement_median)}</span>
-        <span style="color:${detteQs.color}; font-weight:600;">cette commune&nbsp;: ${detteValueText} (dette ${fmtEur(h.encours_dette_par_habitant)}/hab)</span>
-      </div>
-    </div>`;
+      <p class="carte-texte">Nombre d’années d’épargne brute qu’il faudrait pour rembourser toute la dette. Plafond national de référence : ${plafond} ans pour les communes de plus de 10 000 habitants (loi de programmation des finances publiques 2018-2022).</p>
+      ${h.epargne_brute_negative ? '<p class="carte-texte">Épargne brute nulle ou négative : la commune ne dégage aucune ressource pour rembourser sa dette.</p>' : ''}
+      ${barreHtml(anneesJauge, plafond, AU_DESSUS.has(statutDette), 2)}
+      <div class="graduation"><span>0 an</span><b style="left:50%">plafond ${plafond} ans</b><span>${plafond * 2} ans et +</span></div>
+      ${valeursHtml([
+        ['Médiane du groupe', fmtAnnees(h.peer_capacite_desendettement_median)],
+        ['Dette', `${fmtEur(h.encours_dette_par_habitant)}/hab.`],
+      ])}
+    </article>`;
 }
 
 function buildSummary(data) {
@@ -518,15 +602,19 @@ function buildSummary(data) {
   const vigilance = categories.filter((c) => c.qualification === 'alerte' || c.qualification === 'a_surveiller');
   const efficient = categories.filter((c) => c.qualification === 'efficient');
 
+  const libelles = (liste) => liste.map((c) => c.label.toLowerCase()).join(', ');
   const groupDesc = data.custom_peer_group
-    ? `des ${data.peer_group_size} commune${data.peer_group_size > 1 ? 's' : ''} choisie${data.peer_group_size > 1 ? 's' : ''}`
-    : `des ${data.peer_group_size} communes de sa strate démographique`;
-  let text = `La commune présente un indice d'efficacité budgétaire de ${score.global}/100 (${score.verdict.toLowerCase()}) vis-à-vis ${groupDesc}.`;
+    ? (data.peer_group_size > 1 ? `aux ${data.peer_group_size} communes choisies` : 'à la commune choisie')
+    : `aux ${data.peer_group_size} communes de sa strate démographique`;
+  let text = `La commune présente un indice d'efficacité budgétaire de ${score.global}/100 (${score.verdict.toLowerCase()}) par rapport ${groupDesc}.`;
   if (vigilance.length) {
-    text += ` Les écarts se concentrent sur ${vigilance.map((c) => c.label.toLowerCase()).join(', ')}, au-dessus de la médiane du groupe.`;
+    text += ` Les écarts se concentrent sur ${vigilance.length > 1 ? `${vigilance.length} postes` : 'un poste'} au-dessus de la médiane du groupe : ${libelles(vigilance)}.`;
   }
   if (efficient.length) {
-    text += ` À l'inverse, ${efficient.map((c) => c.label.toLowerCase()).join(', ')} apparaissent maîtrisés.`;
+    const constat = efficient.length > 1 ? `${efficient.length} postes apparaissent maîtrisés` : 'un poste apparaît maîtrisé';
+    // « À l'inverse » n'a de sens qu'après une phrase sur les dépassements.
+    const debut = vigilance.length ? "À\u00a0l'inverse" : 'Face à ce groupe';
+    text += ` ${debut}, ${constat} : ${libelles(efficient)}.`;
   }
   const h = data.sante_financiere;
   if (h && h.score !== null && h.score !== undefined) {
@@ -543,22 +631,23 @@ function buildSummary(data) {
 
 // ---- Modal : liste des communes comparées ----
 
+// <dialog> natif : le focus reste dans la fenêtre, Échap la ferme, et le focus
+// revient ensuite sur le lien qui l'a ouverte.
+const fenetreEl = document.getElementById('modal-peers');
+
 document.getElementById('btn-peer-list').addEventListener('click', () => {
   if (!lastReport) return;
-  const listEl = document.getElementById('modal-peers-list');
-  listEl.innerHTML = lastReport.peer_communes.map((p) => `
-    <div class="peer-row"><span>${escapeHtml(p.nom || p.code_insee)}</span><span class="pop mono">${fmtPop(p.population)}</span></div>
+  document.getElementById('modal-peers-list').innerHTML = lastReport.peer_communes.map((p) => `
+    <li><span>${texte(p.nom || p.code_insee)}</span><span class="pop">${fmtPop(p.population)}</span></li>
   `).join('');
-  document.getElementById('modal-peers').classList.remove('hidden');
+  fenetreEl.showModal();
+  document.getElementById('modal-peers-list').scrollTop = 0;
 });
 
-document.getElementById('modal-peers-close').addEventListener('click', closePeerModal);
-document.getElementById('modal-peers').addEventListener('click', (e) => {
-  if (e.target.id === 'modal-peers') closePeerModal();
+document.getElementById('modal-peers-close').addEventListener('click', () => fenetreEl.close());
+fenetreEl.addEventListener('click', (e) => {
+  if (e.target === fenetreEl) fenetreEl.close();
 });
-function closePeerModal() {
-  document.getElementById('modal-peers').classList.add('hidden');
-}
 
 // ---- Évolution multi-années (à la demande) ----
 
@@ -569,38 +658,33 @@ function resetEvolutionSection() {
   document.getElementById('evolution-loading').classList.add('hidden');
 }
 
-function renderEvolutionChart(points) {
-  const width = 760;
-  const height = 180;
-  const padL = 32;
-  const padR = 12;
-  const padT = 14;
-  const padB = 24;
+function renderEvolutionChart(points, width) {
+  const height = width < 600 ? 230 : 300;
+  const padL = 40;
+  const padR = 28;
+  const padT = 40;
+  const padB = 36;
   const xs = points.map((p) => p.exercice);
   const minX = Math.min(...xs);
   const maxX = Math.max(...xs);
-  const mapX = (x) => padL + (maxX === minX ? (width - padL - padR) / 2 : ((x - minX) / (maxX - minX)) * (width - padL - padR));
+  const mapX = (x) => padL + padR / 2 + (maxX === minX ? (width - padL - padR) / 2 : ((x - minX) / (maxX - minX)) * (width - padL - 1.5 * padR));
   const mapY = (score) => padT + (1 - score / 100) * (height - padT - padB);
 
   const gridLines = [0, 50, 100].map((v) => `
-    <line x1="${padL}" y1="${mapY(v).toFixed(1)}" x2="${width - padR}" y2="${mapY(v).toFixed(1)}" stroke="#e2e1db" stroke-width="1"></line>
-    <text x="${padL - 6}" y="${(mapY(v) + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="#9a9b9f" font-family="'IBM Plex Mono', monospace">${v}</text>
+    <line class="courbe-grille" x1="${padL}" y1="${mapY(v).toFixed(1)}" x2="${width}" y2="${mapY(v).toFixed(1)}"></line>
+    <text x="0" y="${(mapY(v) + 5).toFixed(1)}">${v}</text>
   `).join('');
-
   const pathD = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${mapX(p.exercice).toFixed(1)},${mapY(p.global_score).toFixed(1)}`).join(' ');
+  const dots = points.map((p) => `
+    <circle class="courbe-point" cx="${mapX(p.exercice).toFixed(1)}" cy="${mapY(p.global_score).toFixed(1)}" r="7"></circle>
+    <text x="${mapX(p.exercice).toFixed(1)}" y="${height - 6}" text-anchor="middle">${p.exercice}</text>
+    <text class="courbe-score" x="${mapX(p.exercice).toFixed(1)}" y="${(mapY(p.global_score) - 16).toFixed(1)}" text-anchor="middle">${p.global_score}</text>
+  `).join('');
+  const lecture = points.map((p) => `${p.exercice} : ${p.global_score} sur 100, ${p.verdict}`).join(' ; ');
 
-  const dots = points.map((p) => {
-    const vs = VERDICT_STYLE[p.verdict] || VERDICT_STYLE.Vigilance;
-    return `
-      <circle cx="${mapX(p.exercice).toFixed(1)}" cy="${mapY(p.global_score).toFixed(1)}" r="4.5" fill="${vs.color}"></circle>
-      <text x="${mapX(p.exercice).toFixed(1)}" y="${height - 6}" text-anchor="middle" font-size="10.5" fill="#565861" font-family="'IBM Plex Mono', monospace">${p.exercice}</text>
-      <text x="${mapX(p.exercice).toFixed(1)}" y="${(mapY(p.global_score) - 10).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="#1c1d21" font-family="'IBM Plex Mono', monospace">${p.global_score}</text>
-    `;
-  }).join('');
-
-  return `<svg viewBox="0 0 ${width} ${height}" style="width:100%; height:auto; background:#fff; border:1px solid #e2e1db;">
+  return `<svg class="courbe" viewBox="0 0 ${width} ${height}" role="img" aria-label="Score par exercice. ${escapeHtml(lecture)}.">
     ${gridLines}
-    <path d="${pathD}" fill="none" stroke="#2b3a4a" stroke-width="2"></path>
+    <path class="courbe-trait" d="${pathD}"></path>
     ${dots}
   </svg>`;
 }
@@ -608,23 +692,38 @@ function renderEvolutionChart(points) {
 function renderEvolutionTable(points) {
   if (!points.length) return '';
   const refCategories = points[points.length - 1].categories;
-  let html = '<table style="width:100%; border-collapse:collapse; margin-top:16px; font-size:12.5px; min-width:480px;">';
-  html += '<thead><tr><th style="text-align:left; padding:6px 8px; border-bottom:1px solid #e2e1db; font-weight:600;">Poste (écart vs médiane)</th>'
-    + points.map((p) => `<th class="mono" style="text-align:right; padding:6px 8px; border-bottom:1px solid #e2e1db; color:#8a8c94; font-weight:600;">${p.exercice}</th>`).join('')
-    + '</tr></thead><tbody>';
-  refCategories.forEach(({ key, label }) => {
-    html += `<tr><td style="padding:6px 8px; border-bottom:1px solid #eceae4;">${escapeHtml(label)}</td>`;
-    points.forEach((p) => {
+  const lignes = refCategories.map(({ key, label }) => {
+    const cellules = points.map((p) => {
       const c = p.categories.find((cat) => cat.key === key);
       const v = c ? c.delta_pct : null;
-      const color = v === null || v === undefined ? '#9a9b9f' : (v > 0 ? '#8f3826' : '#2f5540');
-      html += `<td class="mono" style="text-align:right; padding:6px 8px; border-bottom:1px solid #eceae4; color:${color};">${fmtPct(v)}</td>`;
-    });
-    html += '</tr>';
-  });
-  html += '</tbody></table>';
-  return html;
+      if (absent(v)) return '<td class="absent">n/d</td>';
+      const statut = c.qualification;
+      return `<td${AU_DESSUS.has(statut) ? ' class="depasse"' : ''}>${STATUTS[statut] ? formeHtml(statut) : ''}${fmtPct(v).slice(0, -2)}<span class="pourcent">\u00a0%</span>${STATUTS[statut] ? `<span class="sr"> ${STATUTS[statut]}</span>` : ''}</td>`;
+    }).join('');
+    const precision = key === 'entretien' ? '<small>hors score, cumul de marchés</small>' : '';
+    return `<tr><th scope="row">${texte(LIBELLES_COURTS[key] || label)}${precision}</th>${cellules}</tr>`;
+  }).join('');
+  return `<div class="grille-zone" role="region" aria-label="Écart à la médiane par poste et par exercice" tabindex="0">
+      <table class="grille">
+        <thead><tr><th scope="col">Écart à la médiane<span class="en-pourcent">, en&nbsp;%</span></th>${points.map((p) => `<th scope="col">${p.exercice}</th>`).join('')}</tr></thead>
+        <tbody>${lignes}</tbody>
+      </table>
+    </div>
+    <ul class="legende legende-formes" aria-hidden="true">${FORMES.map((statut) => `<li>${formeHtml(statut)}${STATUTS[statut]}</li>`).join('')}</ul>`;
 }
+
+function afficherEvolution() {
+  if (!lastHistory) return;
+  const zone = document.getElementById('evolution-chart');
+  zone.innerHTML = renderEvolutionChart(lastHistory.years, Math.max(300, Math.round(zone.clientWidth)));
+}
+
+// La courbe est dessinée à la largeur réelle : ses textes gardent leur taille sur téléphone.
+let redimension = null;
+window.addEventListener('resize', () => {
+  clearTimeout(redimension);
+  redimension = setTimeout(afficherEvolution, 150);
+});
 
 document.getElementById('btn-evolution').addEventListener('click', async () => {
   if (!lastReport) return;
@@ -643,10 +742,10 @@ document.getElementById('btn-evolution').addEventListener('click', async () => {
     if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
     if (!data.years.length) throw new Error("Aucun exercice exploitable trouvé sur la période.");
     lastHistory = data;
-    document.getElementById('evolution-chart').innerHTML = renderEvolutionChart(data.years);
+    afficherEvolution();
     document.getElementById('evolution-table-wrap').innerHTML = renderEvolutionTable(data.years);
   } catch (err) {
-    errorEl.textContent = `Échec du chargement de l'évolution : ${err.message}`;
+    errorEl.textContent = `Échec du chargement de l’évolution : ${typo(err.message)}`;
     errorEl.classList.remove('hidden');
   } finally {
     loadingEl.classList.add('hidden');
@@ -666,12 +765,21 @@ document.getElementById('btn-export').addEventListener('click', async () => {
   const data = lastReport;
   const EUR = '#,##0" €"';
   const PCT = '+0%;-0%';
-  const INK = 'FF2B3A4A';
+  // Mêmes couleurs que styles.css (bleu nuit, gris bleu, bleu très pâle), au format ARGB d'Excel.
+  const INK = 'FF10284A';
+  const GRIS = 'FF56677F';
+  const PALE = 'FFEEF2F7';
 
   const styleHeader = (ws, cells) => cells.forEach((a) => {
     const c = ws.getCell(a);
     c.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: INK } };
+  });
+  const lignesAlternees = (ws) => ws.eachRow((row, n) => {
+    if (n < 3 || n % 2 === 0) return;
+    for (let i = 1; i <= ws.columnCount; i++) {
+      row.getCell(i).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: PALE } };
+    }
   });
 
   const wb = new ExcelJS.Workbook();
@@ -699,26 +807,26 @@ document.getElementById('btn-export').addEventListener('click', async () => {
     ['Sous-score santé financière (/100)', data.score.sante_financiere ?? 'n/d'],
   ].forEach((r) => {
     const row = s1.addRow(r);
-    row.getCell(1).font = { bold: true, color: { argb: 'FF565861' } };
+    row.getCell(1).font = { bold: true, color: { argb: GRIS } };
   });
   s1.getCell('B9').font = { bold: true, size: 13, color: { argb: INK } };
   if (data.peer_group_note) {
     s1.addRow([]);
     const noteRow = s1.addRow(['Remarque', data.peer_group_note]);
-    noteRow.getCell(1).font = { bold: true, color: { argb: 'FF565861' } };
+    noteRow.getCell(1).font = { bold: true, color: { argb: GRIS } };
     noteRow.getCell(2).alignment = { wrapText: true };
   }
   if (data.decp_coverage_note) {
     s1.addRow([]);
     const covRow = s1.addRow(['Couverture DECP', data.decp_coverage_note]);
-    covRow.getCell(1).font = { bold: true, color: { argb: 'FF565861' } };
+    covRow.getCell(1).font = { bold: true, color: { argb: GRIS } };
     covRow.getCell(2).alignment = { wrapText: true };
   }
   const freshnessLine = buildFreshnessLine(data.data_freshness);
   if (freshnessLine) {
     s1.addRow([]);
-    const freshRow = s1.addRow(['Fraîcheur des données', freshnessLine.replace('Fraîcheur des données — ', '')]);
-    freshRow.getCell(1).font = { bold: true, color: { argb: 'FF565861' } };
+    const freshRow = s1.addRow(['Fraîcheur des données', freshnessLine.replace('Fraîcheur des données : ', '')]);
+    freshRow.getCell(1).font = { bold: true, color: { argb: GRIS } };
     freshRow.getCell(2).alignment = { wrapText: true };
   }
 
@@ -732,7 +840,7 @@ document.getElementById('btn-export').addEventListener('click', async () => {
       c.commune_par_habitant,
       c.peer_median_par_habitant,
       c.delta_pct,
-      QUALITY_STYLE[c.qualification]?.text || c.qualification,
+      STATUTS[c.qualification] || c.qualification,
       c.peer_count,
       c.in_score === false ? 'Non (informatif)' : 'Oui',
     ]);
@@ -740,6 +848,7 @@ document.getElementById('btn-export').addEventListener('click', async () => {
     row.getCell(3).numFmt = '#,##0.00" €"';
     row.getCell(4).numFmt = PCT;
   });
+  lignesAlternees(s2);
 
   const h = data.sante_financiere;
   if (h) {
@@ -773,6 +882,7 @@ document.getElementById('btn-export').addEventListener('click', async () => {
     const row = s3.addRow([m.objet, (m.titulaires || []).join(', '), m.montant, m.date_notification, m.lot_count]);
     row.getCell(3).numFmt = EUR;
   });
+  lignesAlternees(s3);
 
   const s4 = wb.addWorksheet('Communes comparées');
   s4.columns = [{ width: 34 }, { width: 16 }, { width: 14 }];
@@ -781,6 +891,7 @@ document.getElementById('btn-export').addEventListener('click', async () => {
   (data.peer_communes || []).forEach((p) => {
     s4.addRow([p.nom, p.code_insee, p.population]);
   });
+  lignesAlternees(s4);
 
   if (data.demographie && data.demographie.brackets && data.demographie.brackets.length) {
     const s6 = wb.addWorksheet('Démographie');
@@ -832,7 +943,7 @@ document.getElementById('btn-export-pdf').addEventListener('click', async () => 
   const label = btn.querySelector('span');
   const originalLabel = label.textContent;
   btn.disabled = true;
-  label.textContent = '...';
+  label.textContent = 'Préparation…';
   try {
     const data = lastReport;
     const cp = data.commune.codes_postaux[0] || '';
@@ -865,19 +976,35 @@ document.getElementById('btn-export-pdf').addEventListener('click', async () => 
 let classementTri = 'asc';
 let classementBreadcrumbStack = [{ label: 'France', render: () => loadClassementRegions() }];
 
-function verdictBadgeHtml(verdict) {
-  const vs = VERDICT_STYLE[verdict] || VERDICT_STYLE.Vigilance;
-  return `<span class="mono" style="font-size:10.5px; font-weight:600; padding:3px 9px; color:${vs.color}; background:${vs.bg}; white-space:nowrap;">${escapeHtml(verdict)}</span>`;
+function rangHtml(c, rang, lieu) {
+  const sous = (v) => (absent(v) ? 'n/d' : v);
+  return `<li><button type="button" class="classement-row" data-code="${escapeHtml(c.code_insee)}">
+      ${rang ? `<span class="rang chiffres">${rang}</span>` : ''}
+      <span class="rang-nom">${texte(c.nom)}</span>
+      <span class="rang-lieu">${lieu}</span>
+      <span class="rang-sous chiffres"><span class="sr">Niveau de dépense </span>${sous(c.depenses_score)}</span>
+      <span class="rang-sous chiffres"><span class="sr">Santé financière </span>${sous(c.sante_score)}</span>
+      <span class="rang-score chiffres"><span class="sr">Score </span>${c.global_score}<small>/100</small></span>
+      <span class="rang-verdict">${escapeHtml(c.verdict)}</span>
+    </button></li>`;
 }
 
-function subScoresInline(c) {
-  if (c.depenses_score === null || c.depenses_score === undefined) return '';
-  const sante = c.sante_score === null || c.sante_score === undefined ? 'n/d' : c.sante_score;
-  return `dép.&nbsp;${c.depenses_score} · santé&nbsp;${sante}`;
+function rangTeteHtml(avecRang, lieu) {
+  return `<div class="rang-tete" aria-hidden="true">${avecRang ? '<span>Rang</span>' : ''}<span>Commune</span><span>${lieu}</span><span class="droite sous">Niveau de dépense</span><span class="droite sous">Santé financière</span><span class="droite">Score</span><span>Verdict</span></div>`;
 }
 
-function scoreCellHtml(score) {
-  return `<span class="mono" style="font-size:13px; font-weight:700;">${score}</span><span class="mono" style="font-size:10.5px; color:#9a9b9f;">/100</span>`;
+function ouvrirAuClic(conteneur) {
+  conteneur.querySelectorAll('.classement-row').forEach((row) => {
+    row.addEventListener('click', () => openClassementCommune(row.dataset.code));
+  });
+}
+
+function etatHtml(message) {
+  return `<p class="vide">${texte(message)}</p>`;
+}
+
+function erreurHtml(message) {
+  return `<p class="message" role="alert">${texte(message)}</p>`;
 }
 
 document.getElementById('btn-show-classement').addEventListener('click', () => {
@@ -893,10 +1020,7 @@ document.getElementById('btn-classement-back').addEventListener('click', () => {
 
 function setActiveTriButton() {
   document.querySelectorAll('.classement-tri-btn').forEach((b) => {
-    const active = b.dataset.tri === classementTri;
-    b.style.background = active ? '#2b3a4a' : '';
-    b.style.color = active ? '#fff' : '';
-    b.style.borderColor = active ? '#2b3a4a' : '';
+    b.setAttribute('aria-pressed', String(b.dataset.tri === classementTri));
   });
 }
 
@@ -917,13 +1041,14 @@ async function loadClassementCoverage() {
     if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
     const date = data.plus_ancien_calcul ? fmtDate(data.plus_ancien_calcul) : null;
     const exclues = data.communes_exclues || [];
-    el.innerHTML = escapeHtml(`${data.communes_calculees} commune(s) calculée(s)` +
+    const s = (n) => (n > 1 ? 's' : '');
+    el.innerHTML = escapeHtml(`${nombre(data.communes_calculees)} commune${s(data.communes_calculees)} calculée${s(data.communes_calculees)}` +
       (data.communes_en_echec ? `, ${data.communes_en_echec} en échec` : '') +
       (data.communes_ancienne_methode ? `, ${data.communes_ancienne_methode} en cours de recalcul (nouvelle méthode)` : '') +
-      (date ? ` — plus ancien calcul : ${date}` : '')) +
+      (date ? `, plus ancien calcul le ${date}` : '') + '.') +
       (exclues.length
-        ? `<details style="margin-top:6px;"><summary style="cursor:pointer;">${exclues.length} commune(s) hors classement</summary>` +
-          exclues.map((e) => `<div style="margin:4px 0 0 12px;"><strong>${escapeHtml(e.nom || e.code_insee)}</strong> — ${escapeHtml(e.raison)}</div>`).join('') +
+        ? `<details class="repartition"><summary>${exclues.length} commune${s(exclues.length)} hors classement</summary>` +
+          exclues.map((e) => `<p class="couverture-ligne"><strong>${texte(e.nom || e.code_insee)}</strong> : ${texte(e.raison)}</p>`).join('') +
           '</details>'
         : '');
   } catch (err) {
@@ -933,43 +1058,29 @@ async function loadClassementCoverage() {
 
 async function loadClassementNational() {
   const listEl = document.getElementById('classement-national-list');
-  listEl.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f; padding:16px;">Chargement…</p>';
+  listEl.innerHTML = etatHtml('Chargement…');
   try {
     const res = await fetch(`/api/classement/national?tri=${classementTri}&limit=20`);
     const rows = await res.json();
     if (!res.ok) throw new Error(rows.error || `Erreur ${res.status}`);
     if (!rows.length) {
-      listEl.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f; padding:16px;">Aucune commune calculée pour l\'instant — lancez scripts/compute_rankings.py.</p>';
+      listEl.innerHTML = etatHtml("Aucune commune calculée pour l'instant : lancez scripts/compute_rankings.py.");
       return;
     }
-    listEl.innerHTML = rows.map((c, i) => `
-      <div class="classement-row" data-code="${c.code_insee}" style="display:flex; align-items:center; gap:14px; padding:12px 18px; border-top:${i === 0 ? 'none' : '1px solid #eceae4'}; cursor:pointer;">
-        <span class="mono" style="font-size:11px; color:#9a9b9f; width:24px; flex:none;">${i + 1}</span>
-        <span style="flex:1; font-size:14px; font-weight:600;">${escapeHtml(c.nom)}</span>
-        <span class="mono" style="font-size:11.5px; color:#9a9b9f;">${escapeHtml(c.departement || '')}</span>
-        <span class="mono classement-sub" title="Sous-scores : niveau de dépense / santé financière">${subScoresInline(c)}</span>
-        <span style="width:70px; text-align:right;">${scoreCellHtml(c.global_score)}</span>
-        <span style="width:100px; text-align:right;">${verdictBadgeHtml(c.verdict)}</span>
-      </div>
-    `).join('');
-    listEl.querySelectorAll('.classement-row').forEach((row) => {
-      row.addEventListener('mouseenter', () => { row.style.background = '#f2f1ec'; });
-      row.addEventListener('mouseleave', () => { row.style.background = ''; });
-      row.addEventListener('click', () => openClassementCommune(row.dataset.code));
-    });
+    listEl.innerHTML = `${rangTeteHtml(true, 'Département')}<ol class="rangs">${rows.map((c, i) => rangHtml(c, i + 1, texte(c.departement || ''))).join('')}</ol>`;
+    ouvrirAuClic(listEl);
   } catch (err) {
-    listEl.innerHTML = `<p class="mono" style="font-size:12px; color:#8f3826; padding:16px;">${escapeHtml(err.message)}</p>`;
+    listEl.innerHTML = erreurHtml(err.message);
   }
 }
 
 function renderBreadcrumb() {
   document.getElementById('classement-breadcrumb').innerHTML = classementBreadcrumbStack.map((crumb, i) => {
     const isLast = i === classementBreadcrumbStack.length - 1;
-    const label = escapeHtml(crumb.label);
     return isLast
-      ? `<span style="color:#1c1d21;">${label}</span>`
-      : `<button class="classement-crumb mono" data-idx="${i}" style="background:none; border:none; padding:0; color:#2b3a4a; text-decoration:underline; cursor:pointer; font-size:11.5px;">${label}</button>`;
-  }).join(' <span style="color:#d8d7d2;">/</span> ');
+      ? `<span aria-current="page">${texte(crumb.label)}</span>`
+      : `<button type="button" class="classement-crumb lien" data-idx="${i}">${texte(crumb.label)}</button>`;
+  }).join('<span class="fil-separateur" aria-hidden="true">/</span>');
   document.querySelectorAll('.classement-crumb').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.dataset.idx);
@@ -980,16 +1091,14 @@ function renderBreadcrumb() {
 }
 
 function summaryCardsHtml(rows, { nameKey, onClickAttr }) {
-  if (!rows.length) {
-    return '<p class="mono" style="font-size:12px; color:#9a9b9f; padding:16px 0;">Aucune donnée calculée pour l\'instant à ce niveau.</p>';
-  }
-  return `<div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:10px;">${rows.map((r) => `
-    <button class="classement-card" ${onClickAttr(r)} style="text-align:left; background:#fff; border:1px solid #e2e1db; padding:14px 16px; cursor:pointer; font-family:inherit;">
-      <div style="font-size:13.5px; font-weight:600; margin-bottom:8px;">${escapeHtml(r[nameKey])}</div>
-      <div style="display:flex; align-items:baseline; justify-content:space-between;">
-        ${scoreCellHtml(r.score_moyen)}
-        <span class="mono" style="font-size:10.5px; color:#9a9b9f;">${r.nb_communes} commune${r.nb_communes > 1 ? 's' : ''}</span>
-      </div>
+  if (!rows.length) return etatHtml("Aucune donnée calculée pour l'instant à ce niveau.");
+  return `<div class="regions">${rows.map((r) => `
+    <button type="button" class="classement-card" ${onClickAttr(r)}>
+      <span class="region-nom">${texte(r[nameKey])}</span>
+      <span class="region-ligne">
+        <span class="region-score chiffres">${nombre(r.score_moyen)}<small>/100</small></span>
+        <span>${r.nb_communes} commune${r.nb_communes > 1 ? 's' : ''}</span>
+      </span>
     </button>
   `).join('')}</div>`;
 }
@@ -998,7 +1107,7 @@ async function loadClassementRegions() {
   classementBreadcrumbStack = [{ label: 'France', render: () => loadClassementRegions() }];
   renderBreadcrumb();
   const el = document.getElementById('classement-drilldown');
-  el.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f;">Chargement…</p>';
+  el.innerHTML = etatHtml('Chargement…');
   try {
     const res = await fetch('/api/classement/regions');
     const rows = await res.json();
@@ -1011,7 +1120,7 @@ async function loadClassementRegions() {
       card.addEventListener('click', () => loadClassementDepartements(card.dataset.code, card.dataset.nom));
     });
   } catch (err) {
-    el.innerHTML = `<p class="mono" style="font-size:12px; color:#8f3826;">${escapeHtml(err.message)}</p>`;
+    el.innerHTML = erreurHtml(err.message);
   }
 }
 
@@ -1022,7 +1131,7 @@ async function loadClassementDepartements(codeRegion, regionNom) {
   ];
   renderBreadcrumb();
   const el = document.getElementById('classement-drilldown');
-  el.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f;">Chargement…</p>';
+  el.innerHTML = etatHtml('Chargement…');
   try {
     const res = await fetch(`/api/classement/departements?code_region=${encodeURIComponent(codeRegion)}`);
     const rows = await res.json();
@@ -1035,7 +1144,7 @@ async function loadClassementDepartements(codeRegion, regionNom) {
       card.addEventListener('click', () => loadClassementCommunes(card.dataset.code, card.dataset.nom, regionNom, codeRegion));
     });
   } catch (err) {
-    el.innerHTML = `<p class="mono" style="font-size:12px; color:#8f3826;">${escapeHtml(err.message)}</p>`;
+    el.innerHTML = erreurHtml(err.message);
   }
 }
 
@@ -1047,31 +1156,19 @@ async function loadClassementCommunes(codeDepartement, departementNom, regionNom
   ];
   renderBreadcrumb();
   const el = document.getElementById('classement-drilldown');
-  el.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f;">Chargement…</p>';
+  el.innerHTML = etatHtml('Chargement…');
   try {
     const res = await fetch(`/api/classement/communes?code_departement=${encodeURIComponent(codeDepartement)}&tri=${classementTri}`);
     const rows = await res.json();
     if (!res.ok) throw new Error(rows.error || `Erreur ${res.status}`);
     if (!rows.length) {
-      el.innerHTML = '<p class="mono" style="font-size:12px; color:#9a9b9f;">Aucune commune calculée dans ce département.</p>';
+      el.innerHTML = etatHtml('Aucune commune calculée dans ce département.');
       return;
     }
-    el.innerHTML = `<div style="border:1px solid #e2e1db; background:#fff;">${rows.map((c, i) => `
-      <div class="classement-row" data-code="${c.code_insee}" style="display:flex; align-items:center; gap:14px; padding:12px 18px; border-top:${i === 0 ? 'none' : '1px solid #eceae4'}; cursor:pointer;">
-        <span style="flex:1; font-size:14px; font-weight:600;">${escapeHtml(c.nom)}</span>
-        <span class="mono" style="font-size:11.5px; color:#9a9b9f;">${fmtPop(c.population)}</span>
-        <span class="mono classement-sub" title="Sous-scores : niveau de dépense / santé financière">${subScoresInline(c)}</span>
-        <span style="width:70px; text-align:right;">${scoreCellHtml(c.global_score)}</span>
-        <span style="width:100px; text-align:right;">${verdictBadgeHtml(c.verdict)}</span>
-      </div>
-    `).join('')}</div>`;
-    el.querySelectorAll('.classement-row').forEach((row) => {
-      row.addEventListener('mouseenter', () => { row.style.background = '#f2f1ec'; });
-      row.addEventListener('mouseleave', () => { row.style.background = ''; });
-      row.addEventListener('click', () => openClassementCommune(row.dataset.code));
-    });
+    el.innerHTML = `<div class="sans-rang">${rangTeteHtml(false, 'Population')}<ol class="rangs">${rows.map((c) => rangHtml(c, null, fmtPop(c.population))).join('')}</ol></div>`;
+    ouvrirAuClic(el);
   } catch (err) {
-    el.innerHTML = `<p class="mono" style="font-size:12px; color:#8f3826;">${escapeHtml(err.message)}</p>`;
+    el.innerHTML = erreurHtml(err.message);
   }
 }
 

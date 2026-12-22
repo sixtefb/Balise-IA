@@ -25,6 +25,7 @@ from balise.pipeline import (
     audit_to_dict,
     run_audit,
     run_history,
+    statuses_by_exercice,
 )
 from balise.report.pdf import generate_pdf
 from balise.storage import rankings
@@ -124,7 +125,7 @@ def api_audit_pdf():
     except AuditError as exc:
         return jsonify({"error": f"Erreur de calcul du score : {exc}"}), 502
 
-    audit = audit_to_dict(result)
+    audit = {**audit_to_dict(result), "statuts_par_exercice": statuses_by_exercice(result)}
     pdf_bytes = generate_pdf(audit)
     return Response(
         pdf_bytes,
