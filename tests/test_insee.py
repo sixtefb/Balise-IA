@@ -121,7 +121,7 @@ def test_resolve_commune_retries_then_raises(monkeypatch, settings_with_tmp_cach
 
     fast_settings = dataclasses.replace(
         settings_with_tmp_cache,
-        insee=dataclasses.replace(settings_with_tmp_cache.insee, max_retries=2, retry_backoff_seconds=0),
+        insee=dataclasses.replace(settings_with_tmp_cache.insee, request_timeouts_seconds=(1.0, 1.0), retry_backoff_seconds=0),
     )
 
     attempts = []
@@ -136,3 +136,33 @@ def test_resolve_commune_retries_then_raises(monkeypatch, settings_with_tmp_cach
         insee.resolve_commune("Vernon", "27200", settings=fast_settings)
 
     assert len(attempts) == 2
+
+
+@pytest.mark.parametrize(
+    "saisie, officiel",
+    [
+        ("saint etienne du rouvray", "Saint-Étienne-du-Rouvray"),
+        ("St Etienne du Rouvray", "Saint-Étienne-du-Rouvray"),
+        ("ste-foy-les-lyon", "Sainte-Foy-lès-Lyon"),
+        ("L'Haÿ les Roses", "L’Haÿ-les-Roses"),
+        ("  VILLENEUVE D ASCQ ", "Villeneuve-d'Ascq"),
+        ("Oeuilly", "Œuilly"),
+    ],
+)
+def test_normalize_accepts_common_spellings(saisie, officiel):
+    assert insee._normalize(saisie) == insee._normalize(officiel)
+
+
+def test_normalize_keeps_different_names_apart():
+    assert insee._normalize("Saint-Marcel") != insee._normalize("Saint-Martin")
+
+
+def test_resolve_commune_needs_one_call_when_the_list_has_the_siren(monkeypatch, settings_with_tmp_cache):
+    fake_get, calls = _fake_get_factory([{**VERNON_LIST_ENTRY, "siren": "212706810"}])
+    monkeypatch.setattr(insee.requests, "get", fake_get)
+
+    commune = insee.resolve_commune("Vernon", "27200", settings=settings_with_tmp_cache)
+
+    assert commune.siren == "212706810"
+    assert "siren" in calls[0][1]["fields"]
+    assert len(calls) == 1

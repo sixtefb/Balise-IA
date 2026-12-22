@@ -1,74 +1,120 @@
-"""Client générique pour l'API OpenDataSoft v2.1 "records", utilisé par OFGL et DECP.
+"""Client générique pour l'API OpenDataSoft v2.1, utilisé par OFGL et DECP.
 
-Endpoint : {base_url}/api/explore/v2.1/catalog/datasets/{dataset_id}/records
-Pagination : `limit` (<= 100) + `offset`. La réponse JSON contient
-`total_count` et `results` (liste d'enregistrements "plats", un dict par
-enregistrement, clé = nom de champ).
+Deux points d'accès du même jeu :
+
+- `/records` : une page de 100 lignes au plus, avec `total_count` ;
+- `/exports/jsonl` : toutes les lignes en un seul appel, sans plafond, une par ligne.
+
+La première page suffit quand elle contient tout. Au-delà, on demande
+l'export, jamais la page suivante : sans ordre de tri, le serveur ne garantit
+pas que deux pages successives se complètent. Constaté en direct sur DECP
+(codecpv 45233140) : 8 358 lignes paginées contenaient 369 doublons, donc 369
+lignes manquantes, alors que l'export n'en contient aucun. La pagination
+demandait en plus un aller-retour par centaine de lignes et s'arrêtait à 10 000.
+
+L'export est lu au fil de l'eau : un groupe de 11 000 villages x 8 agrégats
+gardé en entier ferait dépasser les 512 Mo de mémoire du serveur.
 """
 
 from __future__ import annotations
 
+import json
+import threading
 import time
+from typing import Callable, Iterable, Iterator, TypeVar
 
 import requests
 
 ODS_MAX_LIMIT = 100
+# Appels simultanés aux portails, tous modules confondus : assez pour ne pas
+# attendre les agrégats un par un, assez peu pour ne pas être limité par la
+# source ni saturer la mémoire du serveur.
+MAX_CONCURRENT_CALLS = 6
+_slots = threading.BoundedSemaphore(MAX_CONCURRENT_CALLS)
+
+
+T = TypeVar("T")
 
 
 class OpenDataSoftError(Exception):
     """Erreur générique d'appel à une API OpenDataSoft (réseau, HTTP, ou format de réponse)."""
 
 
+class _IncompleteExportError(ValueError):
+    """L'export ne contient pas le nombre de lignes annoncé par la source."""
+
+
 def fetch_records(
     base_url: str,
     dataset_id: str,
     where: str | None = None,
-    limit_per_page: int = ODS_MAX_LIMIT,
-    max_records: int | None = None,
+    select: str | None = None,
     timeout: float = 30.0,
     max_retries: int = 3,
     retry_backoff_seconds: float = 1.0,
-) -> list[dict]:
-    """Récupère, en paginant, tous les enregistrements correspondant à `where` (clause ODSQL)."""
-    url = f"{base_url}/api/explore/v2.1/catalog/datasets/{dataset_id}/records"
-    limit_per_page = min(limit_per_page, ODS_MAX_LIMIT)
+    consume: Callable[[Iterable[dict]], T] = list,
+) -> T:
+    """Récupère tous les enregistrements correspondant à `where` (clause ODSQL), sans plafond.
 
-    records: list[dict] = []
-    offset = 0
-    while True:
-        params: dict = {"limit": limit_per_page, "offset": offset}
-        if where:
-            params["where"] = where
+    `select` limite les champs demandés (utile quand il y a beaucoup de lignes).
+    `consume` reçoit les enregistrements un par un et son résultat est
+    retourné ; par défaut, la liste complète.
+    """
+    url = f"{base_url}/api/explore/v2.1/catalog/datasets/{dataset_id}"
+    params: dict = {}
+    if where:
+        params["where"] = where
+    if select:
+        params["select"] = select
+    retry = (timeout, max_retries, retry_backoff_seconds)
 
-        payload = _get_json_with_retries(url, params, timeout, max_retries, retry_backoff_seconds)
-        results = payload.get("results", [])
-        records.extend(results)
+    first_page = _with_retries(f"{url}/records", {**params, "limit": ODS_MAX_LIMIT}, _read_json, *retry)
+    results = first_page.get("results", [])
+    total_count = first_page.get("total_count", len(results))
+    if total_count <= len(results):
+        return consume(results)
 
-        total_count = payload.get("total_count", len(records))
-        offset += limit_per_page
+    def read(response: requests.Response) -> T:
+        return _consume_export(response, consume, total_count)
 
-        if not results or offset >= total_count:
-            break
-        if max_records is not None and len(records) >= max_records:
-            records = records[:max_records]
-            break
-
-    return records
+    return _with_retries(f"{url}/exports/jsonl", params, read, *retry, stream=True)
 
 
-def _get_json_with_retries(
+def _read_json(response: requests.Response) -> dict:
+    return response.json()
+
+
+def _consume_export(response: requests.Response, consume: Callable[[Iterable[dict]], T], expected_count: int) -> T:
+    received = 0
+
+    def rows() -> Iterator[dict]:
+        nonlocal received
+        for line in response.iter_lines(chunk_size=64 * 1024):
+            if line:
+                received += 1
+                yield json.loads(line)
+
+    result = consume(rows())
+    if received != expected_count:
+        raise _IncompleteExportError(f"{received} lignes reçues sur {expected_count}")
+    return result
+
+
+def _with_retries(
     url: str,
     params: dict,
+    read: Callable[[requests.Response], T],
     timeout: float,
     max_retries: int,
     retry_backoff_seconds: float,
-) -> dict:
+    stream: bool = False,
+) -> T:
     last_error: Exception | None = None
     for attempt in range(1, max_retries + 1):
         try:
-            response = requests.get(url, params=params, timeout=timeout)
-            response.raise_for_status()
-            return response.json()
+            with _slots, requests.get(url, params=params, timeout=timeout, stream=stream) as response:
+                response.raise_for_status()
+                return read(response)
         except (requests.RequestException, ValueError) as exc:
             last_error = exc
             if attempt < max_retries:

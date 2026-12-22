@@ -524,7 +524,7 @@ def score_commune(
         if exercice is not None:
             raise ScoringError(
                 f"Aucune donnée OFGL pour la commune {code_insee} sur l'exercice {exercice}. "
-                "Les comptes OFGL démarrent en général en 2014-2017 et s'arrêtent 1 à 2 ans "
+                "Les comptes OFGL démarrent en 2018 et s'arrêtent 1 à 2 ans "
                 "avant l'année en cours (délai de publication)."
             )
         raise ScoringError(f"Aucune donnée OFGL pour la commune {code_insee}.")
@@ -573,7 +573,7 @@ def score_commune_custom(
         if exercice is not None:
             raise ScoringError(
                 f"Aucune donnée OFGL pour la commune {code_insee} sur l'exercice {exercice}. "
-                "Les comptes OFGL démarrent en général en 2014-2017 et s'arrêtent 1 à 2 ans "
+                "Les comptes OFGL démarrent en 2018 et s'arrêtent 1 à 2 ans "
                 "avant l'année en cours (délai de publication)."
             )
         raise ScoringError(f"Aucune donnée OFGL pour la commune {code_insee}.")

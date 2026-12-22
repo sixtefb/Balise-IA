@@ -15,6 +15,7 @@ import re
 import unicodedata
 
 from flask import Flask, Response, jsonify, request, send_from_directory
+from werkzeug.exceptions import HTTPException
 
 from balise.ingestion.insee import list_communes_above_population
 from balise.pipeline import (
@@ -22,6 +23,7 @@ from balise.pipeline import (
     CommuneAmbiguousError,
     CommuneNotFoundError,
     InseeError,
+    SourceUnavailableError,
     audit_to_dict,
     run_audit,
     run_history,
@@ -34,19 +36,46 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="")
 
-# Le pré-chauffage du cache national "Entretien" (DECP, ~2 min) ne se fait
-# PAS ici. Une tentative précédente le lançait en tâche de fond au démarrage
-# du process : avec gunicorn en mode "sync" (un seul thread traite les
-# requêtes), ce travail long a fini par empêcher le worker de répondre au
-# signal de vie du maître, qui l'a tué (WORKER TIMEOUT -> SIGKILL) après
-# ~120s, plantant le service. Le pré-chauffage doit tourner en dehors du
-# process qui sert les requêtes HTTP — voir scripts/warm_cache.py, lancé en
-# pre-deploy (render.yaml) avant que le service ne prenne du trafic.
+# Le pré-chauffage du cache national "Entretien" (DECP) se fait avant le
+# démarrage du serveur, dans un processus à part : voir scripts/warm_cache.py
+# et la startCommand de render.yaml. Les réglages de gunicorn (plusieurs
+# requêtes traitées en parallèle) sont dans gunicorn.conf.py.
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(exc: Exception):
+    """L'interface attend toujours du JSON des routes /api, même en cas d'erreur imprévue."""
+    if not request.path.startswith("/api/"):
+        if isinstance(exc, HTTPException):
+            return exc
+        app.logger.exception("Erreur imprévue sur %s", request.path)
+        return "Erreur interne.", 500
+    if isinstance(exc, HTTPException):
+        return jsonify({"error": f"Requête refusée ({exc.code})."}), exc.code
+    app.logger.exception("Erreur imprévue sur %s", request.path)
+    return jsonify({"error": "Une erreur imprévue est survenue. Réessayez dans quelques instants."}), 500
 
 
 @app.get("/")
 def index():
     return send_from_directory(STATIC_DIR, "index.html")
+
+
+def _audit_error_response(exc: InseeError | AuditError):
+    """Message et code HTTP d'une analyse impossible.
+
+    Jamais 502 ni 504 : les hébergeurs (Render, Cloudflare) peuvent remplacer
+    ces réponses par leur propre page, et le message serait perdu.
+    """
+    if isinstance(exc, CommuneAmbiguousError):
+        status = 409
+    elif isinstance(exc, CommuneNotFoundError):
+        status = 404
+    elif isinstance(exc, AuditError) and not isinstance(exc, SourceUnavailableError):
+        status = 422  # la commune existe, mais sans comptes exploitables
+    else:
+        status = 503
+    return jsonify({"error": str(exc)}), status
 
 
 def _parse_compare_to(req) -> list[tuple[str, str]] | None:
@@ -79,14 +108,8 @@ def api_audit():
 
     try:
         result = run_audit(commune_nom, code_postal, exercice=exercice, compare_to=_parse_compare_to(request))
-    except CommuneAmbiguousError as exc:
-        return jsonify({"error": str(exc)}), 409
-    except CommuneNotFoundError as exc:
-        return jsonify({"error": str(exc)}), 404
-    except InseeError as exc:
-        return jsonify({"error": f"Erreur INSEE : {exc}"}), 502
-    except AuditError as exc:
-        return jsonify({"error": f"Erreur de calcul du score : {exc}"}), 502
+    except (InseeError, AuditError) as exc:
+        return _audit_error_response(exc)
 
     return jsonify(audit_to_dict(result))
 
@@ -116,14 +139,8 @@ def api_audit_pdf():
 
     try:
         result = run_audit(commune_nom, code_postal, exercice=exercice, compare_to=_parse_compare_to(request))
-    except CommuneAmbiguousError as exc:
-        return jsonify({"error": str(exc)}), 409
-    except CommuneNotFoundError as exc:
-        return jsonify({"error": str(exc)}), 404
-    except InseeError as exc:
-        return jsonify({"error": f"Erreur INSEE : {exc}"}), 502
-    except AuditError as exc:
-        return jsonify({"error": f"Erreur de calcul du score : {exc}"}), 502
+    except (InseeError, AuditError) as exc:
+        return _audit_error_response(exc)
 
     audit = {**audit_to_dict(result), "statuts_par_exercice": statuses_by_exercice(result)}
     pdf_bytes = generate_pdf(audit)
@@ -150,14 +167,8 @@ def api_audit_history():
 
     try:
         result = run_history(commune_nom, code_postal, years=years)
-    except CommuneAmbiguousError as exc:
-        return jsonify({"error": str(exc)}), 409
-    except CommuneNotFoundError as exc:
-        return jsonify({"error": str(exc)}), 404
-    except InseeError as exc:
-        return jsonify({"error": f"Erreur INSEE : {exc}"}), 502
-    except AuditError as exc:
-        return jsonify({"error": f"Erreur de calcul de l'historique : {exc}"}), 502
+    except (InseeError, AuditError) as exc:
+        return _audit_error_response(exc)
 
     return jsonify(result)
 
@@ -174,7 +185,7 @@ def api_communes():
     try:
         communes = list_communes_above_population(min_population)
     except InseeError as exc:
-        return jsonify({"error": f"Erreur INSEE : {exc}"}), 502
+        return _audit_error_response(exc)
 
     return jsonify(
         [

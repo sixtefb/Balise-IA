@@ -105,6 +105,16 @@ function escapeHtml(str) {
   return div.innerHTML;
 }
 
+/** Réponse de l'API. Pendant un redémarrage du serveur, l'hébergeur répond à sa
+ *  place par une page HTML : on l'annonce clairement. */
+async function lireJson(res) {
+  try {
+    return await res.json();
+  } catch {
+    throw new Error('Le serveur ne répond pas pour le moment. Réessayez dans une minute.');
+  }
+}
+
 /** Apostrophe typographique et espaces insécables, à l'affichage seulement
  *  (la donnée n'est pas modifiée). */
 function typo(str) {
@@ -239,7 +249,7 @@ async function runAnalyse(ville, cp, annee, compareTo) {
   try {
     const url = buildAuditUrl('/api/audit', ville, cp, annee, compareTo);
     const res = await fetch(url);
-    const data = await res.json();
+    const data = await lireJson(res);
     if (!res.ok) {
       throw new Error(data.error || `Erreur ${res.status}`);
     }
@@ -283,7 +293,7 @@ document.getElementById('btn-change-annee').addEventListener('click', async () =
   try {
     const url = buildAuditUrl('/api/audit', commune.nom, cp, yearRaw, lastCompareTo);
     const res = await fetch(url);
-    const data = await res.json();
+    const data = await lireJson(res);
     if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
     lastReport = data;
     lastHistory = null;
@@ -422,10 +432,10 @@ function renderReport(data) {
   const pluriel = data.peer_group_size > 1 ? 's' : '';
   const exercice = data.exercice ? ` (exercice ${data.exercice})` : '';
   document.getElementById('btn-peer-list').textContent = data.custom_peer_group
-    ? `${data.peer_group_size} commune${pluriel} choisie${pluriel}${exercice}`
+    ? `${nombre(data.peer_group_size)} commune${pluriel} choisie${pluriel}${exercice}`
     // Groupe de comparaison NATIONAL (toutes régions) : ne pas accoler la
     // région de la commune, qui laissait croire à un groupe régional.
-    : typo(`${data.peer_group_size} communes de la même strate en France, ${data.strate_label}${exercice}`);
+    : typo(`${nombre(data.peer_group_size)} communes de la même strate en France, ${data.strate_label}${exercice}`);
   setNote('peer-group-note', data.custom_compare_note || data.peer_group_note);
   setNote('context-note', data.context_note);
   setNote('ranking-exclusion-note', data.ranking_exclusion_note && `Hors classement national : ${data.ranking_exclusion_note}`);
@@ -604,8 +614,8 @@ function buildSummary(data) {
 
   const libelles = (liste) => liste.map((c) => c.label.toLowerCase()).join(', ');
   const groupDesc = data.custom_peer_group
-    ? (data.peer_group_size > 1 ? `aux ${data.peer_group_size} communes choisies` : 'à la commune choisie')
-    : `aux ${data.peer_group_size} communes de sa strate démographique`;
+    ? (data.peer_group_size > 1 ? `aux ${nombre(data.peer_group_size)} communes choisies` : 'à la commune choisie')
+    : `aux ${nombre(data.peer_group_size)} communes de sa strate démographique`;
   let text = `La commune présente un indice d'efficacité budgétaire de ${score.global}/100 (${score.verdict.toLowerCase()}) par rapport ${groupDesc}.`;
   if (vigilance.length) {
     text += ` Les écarts se concentrent sur ${vigilance.length > 1 ? `${vigilance.length} postes` : 'un poste'} au-dessus de la médiane du groupe : ${libelles(vigilance)}.`;
@@ -738,7 +748,7 @@ document.getElementById('btn-evolution').addEventListener('click', async () => {
     const commune = lastReport.commune;
     const cp = commune.codes_postaux[0] || '';
     const res = await fetch(`/api/audit/history?commune=${encodeURIComponent(commune.nom)}&code_postal=${encodeURIComponent(cp)}&years=${encodeURIComponent(years)}`);
-    const data = await res.json();
+    const data = await lireJson(res);
     if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
     if (!data.years.length) throw new Error("Aucun exercice exploitable trouvé sur la période.");
     lastHistory = data;
@@ -798,7 +808,7 @@ document.getElementById('btn-export').addEventListener('click', async () => {
     ['Code INSEE', data.commune.code_insee],
     ['Code postal', data.commune.codes_postaux[0] || ''],
     ['Exercice', data.exercice],
-    ['Strate de comparaison', `${data.peer_group_size} communes — ${data.strate_label}`],
+    ['Strate de comparaison', `${nombre(data.peer_group_size)} communes — ${data.strate_label}`],
     ["Date d'analyse", fmtDate(data.generated_at)],
     [],
     ["Indice d'efficacité (/100)", data.score.global],
@@ -1037,7 +1047,7 @@ async function loadClassementCoverage() {
   const el = document.getElementById('classement-coverage');
   try {
     const res = await fetch('/api/classement/coverage');
-    const data = await res.json();
+    const data = await lireJson(res);
     if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
     const date = data.plus_ancien_calcul ? fmtDate(data.plus_ancien_calcul) : null;
     const exclues = data.communes_exclues || [];
@@ -1061,7 +1071,7 @@ async function loadClassementNational() {
   listEl.innerHTML = etatHtml('Chargement…');
   try {
     const res = await fetch(`/api/classement/national?tri=${classementTri}&limit=20`);
-    const rows = await res.json();
+    const rows = await lireJson(res);
     if (!res.ok) throw new Error(rows.error || `Erreur ${res.status}`);
     if (!rows.length) {
       listEl.innerHTML = etatHtml("Aucune commune calculée pour l'instant : lancez scripts/compute_rankings.py.");
@@ -1110,7 +1120,7 @@ async function loadClassementRegions() {
   el.innerHTML = etatHtml('Chargement…');
   try {
     const res = await fetch('/api/classement/regions');
-    const rows = await res.json();
+    const rows = await lireJson(res);
     if (!res.ok) throw new Error(rows.error || `Erreur ${res.status}`);
     el.innerHTML = summaryCardsHtml(rows, {
       nameKey: 'region',
@@ -1134,7 +1144,7 @@ async function loadClassementDepartements(codeRegion, regionNom) {
   el.innerHTML = etatHtml('Chargement…');
   try {
     const res = await fetch(`/api/classement/departements?code_region=${encodeURIComponent(codeRegion)}`);
-    const rows = await res.json();
+    const rows = await lireJson(res);
     if (!res.ok) throw new Error(rows.error || `Erreur ${res.status}`);
     el.innerHTML = summaryCardsHtml(rows, {
       nameKey: 'departement',
@@ -1159,7 +1169,7 @@ async function loadClassementCommunes(codeDepartement, departementNom, regionNom
   el.innerHTML = etatHtml('Chargement…');
   try {
     const res = await fetch(`/api/classement/communes?code_departement=${encodeURIComponent(codeDepartement)}&tri=${classementTri}`);
-    const rows = await res.json();
+    const rows = await lireJson(res);
     if (!res.ok) throw new Error(rows.error || `Erreur ${res.status}`);
     if (!rows.length) {
       el.innerHTML = etatHtml('Aucune commune calculée dans ce département.');
@@ -1175,7 +1185,7 @@ async function loadClassementCommunes(codeDepartement, departementNom, regionNom
 async function openClassementCommune(codeInsee) {
   try {
     const res = await fetch(`/api/classement/commune/${encodeURIComponent(codeInsee)}`);
-    const data = await res.json();
+    const data = await lireJson(res);
     if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
     lastReport = data;
     lastHistory = null;

@@ -30,13 +30,19 @@ function _computeBounds(features) {
   return { minLon, maxLon, minLat, maxLat };
 }
 
+async function _fetchJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Erreur ${res.status}`);
+  return res.json();
+}
+
 async function initFranceMap({ svgEl, hintEl, panelEl, panelHeadEl, panelListEl, onSelectCommune }) {
   let geojson;
   let communes;
   try {
     [geojson, communes] = await Promise.all([
-      fetch('/data/regions.geojson').then((r) => r.json()),
-      fetch('/api/communes').then((r) => r.json()),
+      _fetchJson('/data/regions.geojson'),
+      _fetchJson('/api/communes'),
     ]);
   } catch (err) {
     hintEl.textContent = 'Carte indisponible pour l’instant. Utilisez la recherche ci-dessus.';

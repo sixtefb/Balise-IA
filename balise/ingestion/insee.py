@@ -1,12 +1,12 @@
 """Résolution commune -> code INSEE + métadonnées, via l'API Découpage administratif.
 
 Source : geo.api.gouv.fr (Etalab/DINUM), construite à partir du Code Officiel
-Géographique de l'INSEE. Pas de clé d'API requise. Deux appels successifs :
+Géographique de l'INSEE. Pas de clé d'API requise :
 
     GET {base_url}/communes?codePostal={code_postal}&fields=...
-        -> liste des communes du code postal (désambiguïsation par nom en local)
+        -> communes du code postal, SIREN compris (désambiguïsation par nom en local)
     GET {base_url}/communes/{code_insee}?fields=nom,code,siren,population
-        -> détail (SIREN notamment) de la commune retenue
+        -> seulement si le SIREN manquait dans la première réponse
 
 Les réponses brutes sont mises en cache localement (voir balise.storage.db)
 pour éviter de re-solliciter l'API à chaque exécution.
@@ -15,6 +15,7 @@ pour éviter de re-solliciter l'API à chaque exécution.
 from __future__ import annotations
 
 import json
+import re
 import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -25,10 +26,10 @@ import requests
 from balise.config import SETTINGS, Settings
 from balise.models import CommuneIdentity
 from balise.normalization.strates import strate_for_population
-from balise.storage.db import get_connection, read_query_cache, write_query_cache
+from balise.storage.db import cached_query, execute_write, get_connection
 
 LIST_FIELDS = (
-    "nom,code,codesPostaux,population,surface,"
+    "nom,code,siren,codesPostaux,population,surface,"
     "codeDepartement,departement,codeRegion,region,codeEpci,epci"
 )
 DETAIL_FIELDS = "nom,code,siren,population"
@@ -51,10 +52,16 @@ class CommuneAmbiguousError(InseeError):
 
 
 def _normalize(text: str) -> str:
-    """Normalise un nom de commune pour comparaison (insensible accents/casse)."""
-    decomposed = unicodedata.normalize("NFKD", text)
+    """Normalise un nom de commune pour comparaison.
+
+    Insensible aux accents, à la casse, aux tirets, aux apostrophes et à
+    l'abréviation de Saint/Sainte : "st etienne du rouvray" désigne bien
+    "Saint-Étienne-du-Rouvray".
+    """
+    decomposed = unicodedata.normalize("NFKD", text.replace("œ", "oe").replace("Œ", "oe"))
     without_accents = "".join(c for c in decomposed if not unicodedata.combining(c))
-    return without_accents.strip().casefold()
+    words = re.sub(r"[^a-z0-9]+", " ", without_accents.casefold()).split()
+    return " ".join({"st": "saint", "ste": "sainte"}.get(word, word) for word in words)
 
 
 def resolve_commune(
@@ -78,8 +85,7 @@ def resolve_commune(
 
     candidates = _fetch_list_by_code_postal(code_postal, settings)
     selected = _select_result(candidates, nom, code_postal)
-    detail = _fetch_detail_by_code_insee(selected["code"], settings)
-    payload = {**selected, **detail}
+    payload = selected if selected.get("siren") else {**selected, **_fetch_detail_by_code_insee(selected["code"], settings)}
 
     _write_cache(con, nom_key, code_postal, payload)
     return _identity_from_payload(payload)
@@ -103,20 +109,15 @@ def list_communes_above_population(
     Champs retournés par commune : nom, code (INSEE), codesPostaux,
     population, codeRegion, centre (point GeoJSON {type, coordinates}).
     """
-    con = get_connection(settings)
-    cache_key = f"insee:communes_above:{min_population}"
-
-    cached = read_query_cache(con, cache_key, settings.cache_ttl_days)
-    if cached is not None:
-        return cached
-
     url = f"{settings.insee.base_url}/communes"
     params = {"fields": "nom,code,codesPostaux,population,codeRegion,centre", "format": "json"}
-    all_communes = _get_json_with_retries(url, params, settings)
-    filtered = [c for c in all_communes if (c.get("population") or 0) >= min_population]
 
-    write_query_cache(con, cache_key, filtered)
-    return filtered
+    def fetch() -> list[dict]:
+        # 35 000 communes : la réponse met plusieurs secondes à arriver.
+        all_communes = _get_json_with_retries(url, params, settings, timeouts=(60.0, 60.0))
+        return [c for c in all_communes if (c.get("population") or 0) >= min_population]
+
+    return cached_query(f"insee:communes_above:{min_population}", fetch, settings, source_errors=(InseeError,))
 
 
 def _fetch_list_by_code_postal(code_postal: str, settings: Settings) -> list[dict]:
@@ -131,21 +132,22 @@ def _fetch_detail_by_code_insee(code_insee: str, settings: Settings) -> dict:
     return _get_json_with_retries(url, params, settings)
 
 
-def _get_json_with_retries(url: str, params: dict, settings: Settings):
+def _get_json_with_retries(url: str, params: dict, settings: Settings, timeouts: tuple[float, ...] | None = None):
+    timeouts = timeouts or settings.insee.request_timeouts_seconds
     last_error: Exception | None = None
-    for attempt in range(1, settings.insee.max_retries + 1):
+    for attempt, timeout in enumerate(timeouts, start=1):
         try:
-            response = requests.get(url, params=params, timeout=settings.insee.request_timeout_seconds)
+            response = requests.get(url, params=params, timeout=timeout)
             response.raise_for_status()
             return response.json()
         except (requests.RequestException, ValueError) as exc:
             last_error = exc
-            if attempt < settings.insee.max_retries:
+            if attempt < len(timeouts):
                 time.sleep(settings.insee.retry_backoff_seconds * attempt)
 
     raise InseeError(
-        f"Échec de connexion à l'API géo INSEE ({url}) après "
-        f"{settings.insee.max_retries} tentatives : {last_error}"
+        "L'annuaire officiel des communes (geo.api.gouv.fr) ne répond pas pour le moment. "
+        "Réessayez dans quelques minutes."
     ) from last_error
 
 
@@ -219,7 +221,8 @@ def _read_cache(
 
 
 def _write_cache(con: duckdb.DuckDBPyConnection, nom_key: str, code_postal: str, payload: dict) -> None:
-    con.execute(
+    execute_write(
+        con,
         """
         INSERT INTO insee_commune_cache (nom_recherche, code_postal, code_insee, payload_json, fetched_at)
         VALUES (?, ?, ?, ?, ?)

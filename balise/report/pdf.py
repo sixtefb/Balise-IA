@@ -453,9 +453,9 @@ def _result_page(pdf: _ReportPDF, audit: dict, generated_on: date) -> None:
     codes_postaux = (", ".join(cp_list[:5]) + (f" (+{len(cp_list) - 5})" if len(cp_list) > 5 else "")) if cp_list else "n/d"
     taille_groupe = audit.get("peer_group_size", 0)
     groupe = (
-        f"{taille_groupe} commune{'s' if taille_groupe > 1 else ''} choisie{'s' if taille_groupe > 1 else ''}"
+        f"{_fmt_nombre(taille_groupe)} commune{'s' if taille_groupe > 1 else ''} choisie{'s' if taille_groupe > 1 else ''}"
         if audit.get("custom_peer_group")
-        else f"{taille_groupe} communes de la même strate, {audit.get('strate_label', '')}"
+        else f"{_fmt_nombre(taille_groupe)} communes de la même strate, {audit.get('strate_label', '')}"
     )
     identite = (
         f"{commune['nom']}, {commune.get('departement', 'n/d')} ({commune.get('code_departement', '')}). "
@@ -587,9 +587,9 @@ def _build_synthese(audit: dict) -> str:
 
     peer_group_size = audit.get("peer_group_size", 0)
     if audit.get("custom_peer_group"):
-        group_desc = f"aux {peer_group_size} communes choisies" if peer_group_size > 1 else "à la commune choisie"
+        group_desc = f"aux {_fmt_nombre(peer_group_size)} communes choisies" if peer_group_size > 1 else "à la commune choisie"
     else:
-        group_desc = f"aux {peer_group_size} communes de sa strate démographique"
+        group_desc = f"aux {_fmt_nombre(peer_group_size)} communes de sa strate démographique"
     text = (
         f"La commune présente un indice d'efficacité budgétaire de {score['global']}/100 "
         f"({score['verdict'].lower()}) par rapport {group_desc}."
@@ -633,14 +633,14 @@ def _methodology_page(pdf: _ReportPDF, audit: dict) -> None:
         n = audit.get("peer_group_size", 0)
         intro = (
             "Pour chaque poste de dépense, Balise IA compare la commune au groupe de "
-            f"{n} commune{'s' if n > 1 else ''} choisie{'s' if n > 1 else ''} manuellement pour ce rapport, "
+            f"{_fmt_nombre(n)} commune{'s' if n > 1 else ''} choisie{'s' if n > 1 else ''} manuellement pour ce rapport, "
             "à la place du groupe automatique par strate démographique. La comparaison se fait en "
             "euros par habitant, pour que la taille de la commune n'influence pas l'écart mesuré."
         )
     else:
         intro = (
             "Pour chaque poste de dépense, Balise IA compare la commune à un groupe de "
-            f"{audit.get('peer_group_size', 0)} communes de même strate démographique "
+            f"{_fmt_nombre(audit.get('peer_group_size', 0))} communes de même strate démographique "
             f"({audit.get('strate_label', 'n/d')}), à l'échelle nationale. La comparaison se fait en "
             "euros par habitant, pour que la taille de la commune n'influence pas l'écart mesuré."
         )
@@ -1123,7 +1123,7 @@ def _sources_section(pdf: _ReportPDF, audit: dict) -> None:
         "Dépenser moins que le groupe de comparaison est ici lu comme « efficient » : cette lecture "
         "ne distingue pas un sous-investissement (ex. dépenses d'équipement trop faibles) d'une réelle "
         "maîtrise budgétaire.",
-        "Les comptes OFGL démarrent en général en 2014-2017 et s'arrêtent 1 à 2 ans avant l'année en cours "
+        "Les comptes OFGL démarrent en 2018 et s'arrêtent 1 à 2 ans avant l'année en cours "
         "(délai de publication des comptes administratifs).",
     ]
     if audit.get("decp_coverage_note"):

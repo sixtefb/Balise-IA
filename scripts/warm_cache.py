@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Pré-chauffe le cache national "Entretien" (DECP) avant mise en service.
+"""Pré-chauffe les caches nationaux avant mise en service.
 
 Le poste de dépense "Entretien" (voir balise.ingestion.decp) est reconstruit
-depuis une requête DECP nationale indépendante de toute commune : ~2 min au
-premier appel (4 requêtes, une par code CPV), puis mis en cache 30 jours et
-réutilisé pour absolument toutes les communes. Sans pré-chauffage, c'est la
-toute première requête /api/audit reçue par le service en production qui
-paierait ces ~2 min en plein milieu d'une requête HTTP (risque de dépasser
-le timeout du proxy). Ce script fait ce travail au démarrage du service,
-juste avant gunicorn, plutôt que pendant une requête utilisateur.
+depuis une requête DECP nationale indépendante de toute commune (4 requêtes,
+une par code CPV), puis mis en cache 30 jours et réutilisé pour absolument
+toutes les communes. La liste des communes de la carte vient elle aussi d'un
+appel national. Ce script fait ce travail au démarrage du service, juste avant
+gunicorn, plutôt que pendant la requête du premier visiteur.
 
 Lancé par la startCommand de render.yaml ("python scripts/warm_cache.py &&
 gunicorn ..."). PAS en preDeployCommand : sur Render, celle-ci tourne sur une
@@ -31,14 +29,20 @@ from pathlib import Path
 # la commande exacte utilisée par render.yaml).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from balise.ingestion import decp  # noqa: E402
+from balise.ingestion import decp, insee  # noqa: E402
+from balise.storage.db import purge_query_cache  # noqa: E402
+
+# Clés des versions précédentes du cache (voir ofgl._cache_key, decp._cache_key).
+OLD_CACHE_PREFIXES = ("ofgl:ofgl-", "decp:decp_")
 
 
 def main() -> int:
-    print("[warm_cache] Pré-chauffage du cache national 'Entretien' (DECP)...")
+    print("[warm_cache] Pré-chauffage des caches nationaux (entretien DECP, liste des communes)...")
     started = time.time()
     try:
+        purge_query_cache(OLD_CACHE_PREFIXES)
         totals = decp.get_maintenance_spending_by_commune()
+        insee.list_communes_above_population()
     except Exception as exc:  # noqa: BLE001 - lancé avant gunicorn avec "&&" : ne doit JAMAIS empêcher le site de démarrer
         print(f"[warm_cache] Échec (non bloquant, le cache se remplira à la première requête réelle) : {exc!r}")
         return 0

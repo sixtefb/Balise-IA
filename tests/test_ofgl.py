@@ -68,8 +68,11 @@ STRATE_RECORDS = VERNON_RECORDS + [
 def fake_fetch(monkeypatch):
     calls = []
 
-    def fake_fetch_records(base_url, dataset_id, where=None, **kwargs):
+    def fake_fetch_records(base_url, dataset_id, where=None, consume=list, **kwargs):
         calls.append(where)
+        return consume(rows_for(where))
+
+    def rows_for(where):
         # Le where= réel est composite (budget principal + agrégats connus,
         # voir ofgl._agregats_and_budget_where_clause) : on ne vérifie que le
         # préfixe (insee=... ou tranche_population=...), pour ne pas

@@ -25,12 +25,13 @@ au fil de l'eau.
 
 from __future__ import annotations
 
+import threading
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from balise.config import DECP_COLUMN_ALIASES, SETTINGS, Settings
 from balise.ingestion._opendatasoft import OpenDataSoftError, fetch_records
-from balise.storage.db import get_connection, read_query_cache, read_query_cache_timestamp, write_query_cache
+from balise.storage.db import cached_query, get_connection, read_query_cache_timestamp
 
 
 class DecpError(Exception):
@@ -90,34 +91,33 @@ def _parse_number(raw_value) -> float | None:
         return None
 
 
-def _fetch_cached(where: str, settings: Settings, max_records: int | None = None) -> list[dict]:
-    con = get_connection(settings)
-    dataset_id = settings.decp.dataset_marches
-    cache_key = f"decp:{dataset_id}:{where}"
-
-    cached = read_query_cache(con, cache_key, settings.cache_ttl_days)
-    if cached is not None:
-        return cached
-
-    try:
-        records = fetch_records(
-            settings.decp.base_url,
-            dataset_id,
-            where=where,
-            max_records=max_records or settings.decp.max_records_per_query,
-            timeout=settings.decp.request_timeout_seconds,
-            max_retries=settings.decp.max_retries,
-            retry_backoff_seconds=settings.decp.retry_backoff_seconds,
-        )
-    except OpenDataSoftError as exc:
-        raise DecpError(str(exc)) from exc
-
-    write_query_cache(con, cache_key, records)
-    return records
+# Champs lus dans chaque marché (noms confirmés, premiers alias de
+# DECP_COLUMN_ALIASES). Paris en a 6 000, avec une quarantaine de champs chacun.
+_MARKET_SELECT = ",".join(names[0] for key, names in DECP_COLUMN_ALIASES.items() if key != "commune_acheteur")
+_MAINTENANCE_SELECT = ",".join(DECP_COLUMN_ALIASES[key][0] for key in ("commune_acheteur", "montant"))
 
 
-def _cache_key(where: str, settings: Settings) -> str:
-    return f"decp:{settings.decp.dataset_marches}:{where}"
+def _fetch_cached(where: str, settings: Settings, select: str | None = None) -> list[dict]:
+    def fetch() -> list[dict]:
+        try:
+            return fetch_records(
+                settings.decp.base_url,
+                settings.decp.dataset_marches,
+                where=where,
+                select=select,
+                timeout=settings.decp.request_timeout_seconds,
+                max_retries=settings.decp.max_retries,
+                retry_backoff_seconds=settings.decp.retry_backoff_seconds,
+            )
+        except OpenDataSoftError as exc:
+            raise DecpError(str(exc)) from exc
+
+    return cached_query(_cache_key(where, settings, select), fetch, settings, source_errors=(DecpError,))
+
+
+def _cache_key(where: str, settings: Settings, select: str | None = None) -> str:
+    # "v2" : les réponses paginées d'avant pouvaient contenir des doublons.
+    return f"decp:v2:{settings.decp.dataset_marches}:{where}:{select or '*'}"
 
 
 def _normalize_records(records: list[dict], montant_minimum: float) -> list[dict]:
@@ -155,7 +155,7 @@ def _normalize_records(records: list[dict], montant_minimum: float) -> list[dict
 def get_markets_for_commune(siret_acheteur: str, settings: Settings = SETTINGS) -> list[dict]:
     """Retourne les marchés passés par une commune (SIRET/SIREN acheteur), montant >= seuil configuré."""
     where = f'startswith(idacheteur, "{siret_acheteur}")'
-    records = _fetch_cached(where, settings)
+    records = _fetch_cached(where, settings, select=_MARKET_SELECT)
     return _normalize_records(records, settings.decp.montant_minimum_pertinent)
 
 
@@ -167,7 +167,7 @@ def get_markets_freshness(siret_acheteur: str, settings: Settings = SETTINGS) ->
     """
     where = f'startswith(idacheteur, "{siret_acheteur}")'
     con = get_connection(settings)
-    return read_query_cache_timestamp(con, _cache_key(where, settings))
+    return read_query_cache_timestamp(con, _cache_key(where, settings, _MARKET_SELECT))
 
 
 def get_comparable_markets(code_cpv_prefix: str, settings: Settings = SETTINGS) -> list[dict]:
@@ -181,13 +181,15 @@ def get_maintenance_spending_by_commune(settings: Settings = SETTINGS) -> dict[s
     """Dépenses d'entretien (voirie, espaces verts, bâtiments, nettoyage), sommées par
     commune acheteuse, à l'échelle nationale (`balise.config.DEFAULT_MAINTENANCE_CPV_CODES`).
 
+    Lève DecpError si l'un des codes est injoignable et absent du cache : une
+    somme partielle ressemblerait à une vraie dépense, en plus basse.
+
     Requête indépendante de toute commune particulière : une requête par
     code CPV configuré (chacune mise en cache séparément), pas une requête
     par commune. Sert de table de référence nationale réutilisée pour
-    comparer n'importe quelle commune à sa strate (balise.scoring). Lente au
-    premier appel (plusieurs dizaines de milliers d'enregistrements au
-    total, ~2 min) mais mise en cache ensuite (balise.storage.db, TTL
-    `settings.cache_ttl_days`).
+    comparer n'importe quelle commune à sa strate (balise.scoring). Une
+    quinzaine de secondes au premier appel, puis mise en cache
+    (balise.storage.db, TTL `settings.cache_ttl_days`).
 
     Limite méthodologique assumée : la date disponible est celle de
     notification du marché, pas une exécution annuelle — un accord-cadre
@@ -196,13 +198,16 @@ def get_maintenance_spending_by_commune(settings: Settings = SETTINGS) -> dict[s
     donc un indicateur d'exposition contractuelle cumulée à l'entretien, pas
     une dépense annuelle au sens strict (contrairement aux agrégats OFGL).
     """
+    memo_key = str(settings.cache_db_path)
+    version = _maintenance_version(settings)
+    with _maintenance_memo_lock:
+        memo = _maintenance_memo.get(memo_key)
+    if memo is not None and version is not None and memo[0] == version:
+        return memo[1]
+
     totals: dict[str, float] = {}
     for cpv in settings.maintenance_cpv_codes:
-        where = f'startswith(codecpv, "{cpv.prefix}")'
-        try:
-            records = _fetch_cached(where, settings, max_records=settings.decp.entretien_max_records)
-        except DecpError:
-            continue
+        records = _fetch_cached(_maintenance_where(cpv.prefix), settings, select=_MAINTENANCE_SELECT)
         if not records:
             continue
 
@@ -221,7 +226,37 @@ def get_maintenance_spending_by_commune(settings: Settings = SETTINGS) -> dict[s
                 continue
             totals[code_insee] = totals.get(code_insee, 0.0) + montant
 
+    version = _maintenance_version(settings)
+    if version is not None:
+        with _maintenance_memo_lock:
+            _maintenance_memo[memo_key] = (version, totals)
     return totals
+
+
+# Cette table sert à chaque analyse et relire ses 12 000 lignes prend près
+# d'une seconde : elle est gardée en mémoire tant que le cache dont elle est
+# tirée est le même et n'a pas expiré.
+_maintenance_memo: dict[str, tuple[tuple, dict[str, float]]] = {}
+_maintenance_memo_lock = threading.Lock()
+
+
+def _maintenance_where(cpv_prefix: str) -> str:
+    return f'startswith(codecpv, "{cpv_prefix}")'
+
+
+def _maintenance_version(settings: Settings) -> tuple | None:
+    """Dates de récupération des codes CPV du poste "Entretien", ou None si l'une manque ou a expiré."""
+    con = get_connection(settings)
+    plus_ancien_valable = datetime.now(timezone.utc) - timedelta(days=settings.cache_ttl_days)
+    dates = []
+    for cpv in settings.maintenance_cpv_codes:
+        fetched_at = read_query_cache_timestamp(
+            con, _cache_key(_maintenance_where(cpv.prefix), settings, _MAINTENANCE_SELECT)
+        )
+        if fetched_at is None or fetched_at < plus_ancien_valable:
+            return None
+        dates.append(fetched_at)
+    return tuple(dates)
 
 
 def get_maintenance_freshness(settings: Settings = SETTINGS) -> datetime | None:
@@ -236,7 +271,11 @@ def get_maintenance_freshness(settings: Settings = SETTINGS) -> datetime | None:
     timestamps = [
         ts
         for cpv in settings.maintenance_cpv_codes
-        if (ts := read_query_cache_timestamp(con, _cache_key(f'startswith(codecpv, "{cpv.prefix}")', settings)))
+        if (
+            ts := read_query_cache_timestamp(
+                con, _cache_key(_maintenance_where(cpv.prefix), settings, _MAINTENANCE_SELECT)
+            )
+        )
         is not None
     ]
     return min(timestamps) if timestamps else None

@@ -24,7 +24,10 @@ pour valider/corriger ces alias au fil de l'eau.
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from itertools import chain
 
 from balise.config import (
     OFGL_AGGREGATE_ALIASES,
@@ -32,11 +35,12 @@ from balise.config import (
     OFGL_BUDGET_PRINCIPAL_LABEL,
     OFGL_BUDGET_PRINCIPAL_VALUE,
     OFGL_COLUMN_ALIASES,
+    OFGL_PEER_FIELDS,
     SETTINGS,
     Settings,
 )
 from balise.ingestion._opendatasoft import OpenDataSoftError, fetch_records
-from balise.storage.db import get_connection, read_query_cache, read_query_cache_timestamp, write_query_cache
+from balise.storage.db import cached_query, get_connection, read_query_cache_timestamp
 
 
 class OfglError(Exception):
@@ -130,36 +134,43 @@ def _dataset_id(dataset: str, settings: Settings) -> str:
     return getattr(settings.ofgl, f"dataset_{dataset}")
 
 
-def _fetch_cached(dataset_id: str, where: str, settings: Settings) -> list[dict]:
-    con = get_connection(settings)
-    cache_key = f"ofgl:{dataset_id}:{where}"
+def _cache_key(dataset_id: str, where: str) -> str:
+    # "v2" : les groupes de plus de 6 000 communes étaient tronqués avant.
+    return f"ofgl:v2:{dataset_id}:{where}"
 
-    cached = read_query_cache(con, cache_key, settings.cache_ttl_days)
-    if cached is not None:
-        return cached
 
+def _fetch(dataset_id: str, where: str, settings: Settings, **options):
     try:
-        records = fetch_records(
+        return fetch_records(
             settings.ofgl.base_url,
             dataset_id,
             where=where,
-            max_records=settings.ofgl.max_records_per_query,
             timeout=settings.ofgl.request_timeout_seconds,
             max_retries=settings.ofgl.max_retries,
             retry_backoff_seconds=settings.ofgl.retry_backoff_seconds,
+            **options,
         )
     except OpenDataSoftError as exc:
         raise OfglError(str(exc)) from exc
 
-    write_query_cache(con, cache_key, records)
-    return records
+
+def _fetch_cached(dataset_id: str, where: str, settings: Settings) -> list[dict]:
+    return cached_query(
+        _cache_key(dataset_id, where),
+        lambda: _fetch(dataset_id, where, settings),
+        settings,
+        source_errors=(OfglError,),
+    )
 
 
-def _pivot_records(records: list[dict], exercice: int | None = None) -> dict[str, dict]:
-    if not records:
+def _pivot_records(records: Iterable[dict], exercice: int | None = None) -> dict[str, dict]:
+    """Une entrée par commune, à partir d'une ligne par commune et par agrégat."""
+    records = iter(records)
+    first = next(records, None)
+    if first is None:
         return {}
 
-    sample_fields = list(records[0].keys())
+    sample_fields = list(first.keys())
     code_insee_field = _resolve_field(sample_fields, "code_insee")
     siren_field = _try_resolve_field(sample_fields, "siren")
     population_field = _try_resolve_field(sample_fields, "population")
@@ -178,7 +189,7 @@ def _pivot_records(records: list[dict], exercice: int | None = None) -> dict[str
     revenu_field = _try_resolve_field(sample_fields, "tranche_revenu")
 
     by_commune: dict[str, dict] = {}
-    for record in records:
+    for record in chain((first,), records):
         if exercice is not None and exercice_field is not None:
             record_exercice = _parse_number(record.get(exercice_field))
             if record_exercice is not None and int(record_exercice) != int(exercice):
@@ -232,18 +243,9 @@ def _agregats_and_budget_where_clause() -> str:
 
     Sans cette restriction, `where=insee="..."` seul renvoie TOUTES les
     lignes de la commune (tous exercices x tous agrégats OFGL x budget
-    principal ET tous les budgets annexes) : pour une commune institutionnellement
-    complexe (Paris, Lyon, Marseille - nombreux budgets annexes, nombreuses
-    années), ce volume peut dépasser `max_records_per_query` et tronquer la
-    réponse silencieusement côté client OpenDataSoft. Constaté en direct sur
-    Paris (75056) : `insee="75056"` seul renvoie exactement 6000
-    enregistrements (le plafond), et la troncature coupe avant certains
-    agrégats de l'exercice le plus récent (achats, équipement, dette,
-    subventions manquants alors que personnel/fonctionnement passent) - d'où
-    des postes affichés à tort comme "donnée indisponible". Restreindre la
-    requête aux seuls agrégats utilisés par le scoring (comme le fait déjà
-    `get_peer_group_financial_data`) ramène le volume par commune à quelques
-    dizaines de lignes, largement sous le plafond.
+    principal ET tous les budgets annexes) : plus de 6 000 lignes pour Paris.
+    Restreindre la requête aux seuls agrégats utilisés par le scoring ramène
+    le volume à quelques dizaines de lignes : une seule page suffit.
     """
     agregat_values = ", ".join(f'"{label}"' for label in OFGL_AGGREGATE_QUERY_LABELS.values())
     return f'type_de_budget="{OFGL_BUDGET_PRINCIPAL_LABEL}" and agregat in ({agregat_values})'
@@ -280,9 +282,8 @@ def get_data_freshness(code_insee: str, dataset: str = "communes", settings: Set
     """
     dataset_id = _dataset_id(dataset, settings)
     where = f'insee="{code_insee}" and {_agregats_and_budget_where_clause()}'
-    cache_key = f"ofgl:{dataset_id}:{where}"
     con = get_connection(settings)
-    return read_query_cache_timestamp(con, cache_key)
+    return read_query_cache_timestamp(con, _cache_key(dataset_id, where))
 
 
 def latest_exercice(code_insee: str, dataset: str = "communes", settings: Settings = SETTINGS) -> int | None:
@@ -324,16 +325,40 @@ def peer_group_is_cached(
     """True si les comptes de toute la strate pour cet exercice sont déjà en cache et encore valables.
 
     Permet de se servir d'un exercice déjà chargé sans risquer de déclencher
-    les 10-15 s de requêtes nationales d'un exercice qui ne l'est pas.
+    les requêtes nationales d'un exercice qui ne l'est pas.
     """
-    dataset_id = _dataset_id(dataset, settings)
     con = get_connection(settings)
-    plus_ancien_valable = datetime.now(timezone.utc) - timedelta(days=settings.cache_ttl_days)
-    for where in _peer_group_where_clauses(strate_value, exercice):
-        fetched_at = read_query_cache_timestamp(con, f"ofgl:{dataset_id}:{where}")
-        if fetched_at is None or fetched_at < plus_ancien_valable:
-            return False
-    return True
+    fetched_at = read_query_cache_timestamp(con, _peer_group_cache_key(_dataset_id(dataset, settings), strate_value, exercice))
+    if fetched_at is None:
+        return False
+    return fetched_at >= datetime.now(timezone.utc) - timedelta(days=settings.cache_ttl_days)
+
+
+def _peer_group_cache_key(dataset_id: str, strate_value: str, exercice: int | None) -> str:
+    return _cache_key(dataset_id, f"strate={strate_value}:exercice={exercice}")
+
+
+def _fetch_peer_group(dataset_id: str, strate_value: str, exercice: int | None, settings: Settings) -> list[dict]:
+    """Une entrée par commune de la strate, agrégats fusionnés au fil de leur réception."""
+
+    def load(where: str) -> dict[str, dict]:
+        return _fetch(
+            dataset_id,
+            where,
+            settings,
+            select=OFGL_PEER_FIELDS,
+            consume=lambda records: _pivot_records(records, exercice=exercice),
+        )
+
+    by_commune: dict[str, dict] = {}
+    clauses = _peer_group_where_clauses(strate_value, exercice)
+    with ThreadPoolExecutor(max_workers=len(clauses)) as pool:
+        for partial in pool.map(load, clauses):
+            for code, entry in partial.items():
+                known = by_commune.setdefault(code, entry)
+                if known is not entry:
+                    known.update({k: v for k, v in entry.items() if k in OFGL_AGGREGATE_ALIASES})
+    return list(by_commune.values())
 
 
 def get_peer_group_financial_data(
@@ -352,21 +377,18 @@ def get_peer_group_financial_data(
     pour l'inclure dans la clause `where` envoyée à l'API.
 
     La requête est volontairement restreinte côté serveur (budget principal
-    uniquement, exercice si fourni) et découpée en UNE requête PAR agrégat :
-    le volume de chaque requête est alors borné par le nombre de communes de
-    la strate, quel que soit le nombre d'agrégats suivis. Une requête unique
-    "agregat in (...)" dépassait `max_records_per_query` sur la strate
-    "5 000 à 9 999 habitants" (1 217 communes x 6 agrégats) et tronquait
-    silencieusement certains agrégats (0 pair sur les frais de personnel,
-    constaté en direct).
+    uniquement, exercice si fourni, champs utiles seulement) et découpée en
+    une requête par agrégat, lancées en parallèle. Le cache garde le résultat
+    fusionné (une entrée par commune), pas les lignes reçues : les strates de
+    villages comptent jusqu'à 11 000 communes.
     """
     dataset_id = _dataset_id(dataset, settings)
-    records: list[dict] = []
-    for where in _peer_group_where_clauses(strate_value, exercice):
-        records.extend(_fetch_cached(dataset_id, where, settings))
-    by_commune = _pivot_records(records, exercice=exercice)
-
-    peers = list(by_commune.values())
+    peers = cached_query(
+        _peer_group_cache_key(dataset_id, strate_value, exercice),
+        lambda: _fetch_peer_group(dataset_id, strate_value, exercice, settings),
+        settings,
+        source_errors=(OfglError,),
+    )
     if code_departement is not None:
         peers = [p for p in peers if p.get("code_departement") == code_departement]
     if code_region is not None:

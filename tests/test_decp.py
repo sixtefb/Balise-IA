@@ -125,3 +125,33 @@ def test_get_maintenance_freshness_after_fetch(fake_fetch, settings_with_tmp_cac
     freshness = decp.get_maintenance_freshness(settings=settings_with_tmp_cache)
     assert freshness is not None
     assert before <= freshness <= after
+
+
+def test_maintenance_total_is_never_partial(monkeypatch, settings_with_tmp_cache):
+    """Un code CPV injoignable : pas de somme du tout, plutôt qu'une somme trop basse."""
+
+    def fake_fetch_records(base_url, dataset_id, where=None, **kwargs):
+        if "77300000" in where:
+            return CPV_MARKETS
+        raise decp.OpenDataSoftError("panne")
+
+    monkeypatch.setattr(decp, "fetch_records", fake_fetch_records)
+
+    with pytest.raises(decp.DecpError):
+        decp.get_maintenance_spending_by_commune(settings=settings_with_tmp_cache)
+
+
+def test_maintenance_table_is_rebuilt_when_its_cache_changes(monkeypatch, settings_with_tmp_cache):
+    rows = [{"codecpv": "77300000", "codecommuneacheteur": "27681", "montant": "100"}]
+    monkeypatch.setattr(
+        decp, "fetch_records", lambda *a, where=None, **k: rows if "77300000" in where else []
+    )
+    settings = settings_with_tmp_cache
+    assert decp.get_maintenance_spending_by_commune(settings=settings) == {"27681": 100.0}
+
+    con = decp.get_connection(settings)
+    key = decp._cache_key(decp._maintenance_where("77300000"), settings, decp._MAINTENANCE_SELECT)
+    con.execute("DELETE FROM api_query_cache WHERE cache_key = ?", [key])
+    rows[0]["montant"] = "250"
+
+    assert decp.get_maintenance_spending_by_commune(settings=settings) == {"27681": 250.0}

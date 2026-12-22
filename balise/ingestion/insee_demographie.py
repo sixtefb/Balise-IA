@@ -23,7 +23,7 @@ from __future__ import annotations
 import requests
 
 from balise.config import SETTINGS, Settings
-from balise.storage.db import get_connection, read_query_cache, write_query_cache
+from balise.storage.db import cached_query
 
 MELODI_BASE_URL = "https://api.insee.fr/melodi"
 POPULATION_DATASET = "DS_RP_POPULATION_PRINC"
@@ -49,23 +49,18 @@ class InseeDemographieError(Exception):
 
 
 def _fetch_cached(code_insee: str, settings: Settings) -> list[dict]:
-    con = get_connection(settings)
-    cache_key = f"insee_demo:{POPULATION_DATASET}:{code_insee}"
-
-    cached = read_query_cache(con, cache_key, settings.cache_ttl_days)
-    if cached is not None:
-        return cached
-
     url = f"{MELODI_BASE_URL}/data/{POPULATION_DATASET}"
-    try:
-        response = requests.get(url, params={"GEO": f"COM-{code_insee}"}, timeout=REQUEST_TIMEOUT_SECONDS)
-        response.raise_for_status()
-    except requests.RequestException as exc:
-        raise InseeDemographieError(f"Échec de l'appel à {url} pour {code_insee} : {exc}") from exc
 
-    observations = response.json().get("observations", [])
-    write_query_cache(con, cache_key, observations)
-    return observations
+    def fetch() -> list[dict]:
+        try:
+            response = requests.get(url, params={"GEO": f"COM-{code_insee}"}, timeout=REQUEST_TIMEOUT_SECONDS)
+            response.raise_for_status()
+            return response.json().get("observations", [])
+        except (requests.RequestException, ValueError) as exc:
+            raise InseeDemographieError(f"Échec de l'appel à {url} pour {code_insee} : {exc}") from exc
+
+    cache_key = f"insee_demo:{POPULATION_DATASET}:{code_insee}"
+    return cached_query(cache_key, fetch, settings, source_errors=(InseeDemographieError,))
 
 
 def get_age_breakdown(code_insee: str, settings: Settings = SETTINGS) -> dict | None:

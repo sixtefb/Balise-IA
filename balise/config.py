@@ -86,9 +86,11 @@ class InseeApiSettings:
     """Paramètres d'accès à l'API Découpage administratif (geo.api.gouv.fr)."""
 
     base_url: str = "https://geo.api.gouv.fr"
-    request_timeout_seconds: float = 10.0
-    max_retries: int = 3
-    retry_backoff_seconds: float = 1.0
+    # Un délai par tentative. L'API répond d'ordinaire en 0,5 s, mais environ un
+    # appel sur quatre traîne plus de 10 s (mesuré sur 24 appels) : redemander
+    # vite est plus sûr qu'attendre. Le dernier essai laisse le temps qu'il faut.
+    request_timeouts_seconds: tuple[float, ...] = (3.0, 3.0, 4.0, 20.0)
+    retry_backoff_seconds: float = 0.3
 
 
 @dataclass(frozen=True)
@@ -126,14 +128,6 @@ class OfglApiSettings:
     request_timeout_seconds: float = 30.0
     max_retries: int = 3
     retry_backoff_seconds: float = 1.0
-    # Plafond par requête. Le groupe de comparaison est récupéré avec UNE
-    # requête PAR agrégat (voir ofgl.get_peer_group_financial_data) : le
-    # volume d'une requête = nb de communes de la strate, quel que soit le
-    # nombre d'agrégats. Auparavant tous les agrégats partaient dans une
-    # seule requête, et la strate "5 000 à 9 999 habitants" (1 217 communes
-    # x 6 agrégats = 7 302 lignes) était tronquée à 6 000 : 0 pair sur
-    # "Frais de personnel" constaté en direct (Feyzin, La Farlède).
-    max_records_per_query: int = 6_000
 
 
 # Alias candidats (en minuscules, sans accents) pour identifier les champs
@@ -167,6 +161,10 @@ OFGL_COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "qpv": ("qpv",),
     "tranche_revenu": ("tranche_revenu_imposable_par_habitant",),
 }
+
+# Champs demandés pour un groupe de comparaison : ceux des alias ci-dessus,
+# sous leur nom confirmé. Sans cette liste, chaque ligne en transporte 40.
+OFGL_PEER_FIELDS = ",".join(names[0] for names in OFGL_COLUMN_ALIASES.values())
 
 # Libellés humains des tranches de revenu imposable par habitant OFGL,
 # confirmés via la description du champ à l'API (appel réel) :
@@ -226,7 +224,7 @@ OFGL_AGGREGATE_ALIASES: dict[str, tuple[str, ...]] = {
 # in (...)`) le volume récupéré lors de la construction d'un groupe de
 # comparaison national. Sans ce filtre, une requête par strate seule renvoie
 # des centaines de milliers de lignes (tous agrégats x tous exercices x tous
-# budgets confondus) et dépasse largement `max_records_per_query`.
+# budgets confondus).
 OFGL_AGGREGATE_QUERY_LABELS: dict[str, str] = {
     "charges_de_fonctionnement": "Dépenses de fonctionnement",
     "charges_de_personnel": "Frais de personnel",
@@ -275,14 +273,7 @@ class DecpApiSettings:
     request_timeout_seconds: float = 30.0
     max_retries: int = 3
     retry_backoff_seconds: float = 1.0
-    max_records_per_query: int = 1_000
     montant_minimum_pertinent: float = 40_000.0
-    # L'API OpenDataSoft refuse toute pagination au-delà de offset+limit =
-    # 10 000 (constaté en direct : une requête au-delà échoue en 400, quel
-    # que soit max_records demandé). Les requêtes "entretien" doivent donc
-    # rester sous ce plafond dataset par dataset (voir maintenance_cpv_codes
-    # : chaque code CPV est interrogé séparément plutôt qu'en un seul OR).
-    entretien_max_records: int = 10_000
 
 
 # Alias candidats pour identifier les champs significatifs dans les
@@ -339,9 +330,7 @@ DEFAULT_CPV_CODES: tuple[CpvCode, ...] = (
 # espaces verts, bâtiments, nettoyage) : sert à construire un 6e poste de
 # dépense comparé à la strate, en complément des 5 agrégats OFGL (qui n'ont
 # pas de ligne "entretien" séparée — voir balise.ingestion.decp).
-# Chaque code est interrogé séparément (voir entretien_max_records) : leurs
-# volumes individuels sont chacun < 10 000, contrairement à une requête OR
-# combinée qui dépasserait le plafond de pagination OpenDataSoft.
+# Chaque code est interrogé et mis en cache séparément.
 DEFAULT_MAINTENANCE_CPV_CODES: tuple[CpvCode, ...] = (
     CpvCode("77300000", "Espaces verts"),
     CpvCode("90600000", "Nettoyage et balayage de la voirie"),

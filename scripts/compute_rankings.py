@@ -36,6 +36,7 @@ import argparse
 import dataclasses
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -47,7 +48,7 @@ from balise.ingestion.insee import (  # noqa: E402
     InseeError,
     list_communes_above_population,
 )
-from balise.pipeline import AuditError, audit_to_dict, run_audit  # noqa: E402
+from balise.pipeline import AuditError, AuditResult, audit_to_dict, run_audit  # noqa: E402
 from balise.storage import rankings  # noqa: E402
 
 
@@ -58,6 +59,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=None, help="Ne traiter que les N premières communes (test).")
     parser.add_argument("--exercice", type=int, default=None, help="Exercice précis (défaut : le plus récent par commune).")
     parser.add_argument("--publish-every", type=int, default=25, help="Publier un instantané toutes les N communes (défaut 25).")
+    parser.add_argument("--workers", type=int, default=3, help="Communes analysées en même temps (défaut 3).")
     parser.add_argument(
         "--resume",
         action="store_true",
@@ -69,8 +71,19 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _compute_one(con, commune: dict, exercice: int | None, settings) -> str:
-    """Calcule et enregistre une commune ; retourne une ligne de log."""
+def _audit_one(commune: dict, exercice: int | None, settings) -> AuditResult | Exception | None:
+    """Analyse d'une commune (dans un thread) : résultat, erreur, ou None si elle n'est pas à calculer."""
+    code_postal = (commune.get("codesPostaux") or [None])[0]
+    if ranking_exclusion_reason(commune.get("code") or "") or not code_postal:
+        return None
+    try:
+        return run_audit(commune.get("nom") or "", code_postal, exercice=exercice, settings=settings)
+    except (CommuneNotFoundError, CommuneAmbiguousError, InseeError, AuditError) as exc:
+        return exc
+
+
+def _record_one(con, commune: dict, result: AuditResult | Exception | None) -> str:
+    """Enregistre le résultat d'une commune ; retourne une ligne de log."""
     nom = commune.get("nom") or ""
     code_insee = commune.get("code") or ""
     code_postal = (commune.get("codesPostaux") or [None])[0]
@@ -82,11 +95,9 @@ def _compute_one(con, commune: dict, exercice: int | None, settings) -> str:
         rankings.record_ranking_error(con, code_insee=code_insee, nom=nom, code_postal=None, error="Aucun code postal connu")
         return f"{nom} : ÉCHEC (aucun code postal connu)"
 
-    try:
-        result = run_audit(nom, code_postal, exercice=exercice, settings=settings)
-    except (CommuneNotFoundError, CommuneAmbiguousError, InseeError, AuditError) as exc:
-        rankings.record_ranking_error(con, code_insee=code_insee, nom=nom, code_postal=code_postal, error=str(exc))
-        return f"{nom} : ÉCHEC ({exc})"
+    if isinstance(result, Exception):
+        rankings.record_ranking_error(con, code_insee=code_insee, nom=nom, code_postal=code_postal, error=str(result))
+        return f"{nom} : ÉCHEC ({result})"
 
     audit = audit_to_dict(result)
     card, c = result.score_card, result.commune
@@ -140,14 +151,16 @@ def main() -> int:
             print(f"[compute_rankings] {total} commune(s) à calculer.", flush=True)
             started = time.time()
             failures = excluded = 0
-            for i, commune in enumerate(communes, start=1):
-                line = _compute_one(con, commune, args.exercice, batch_settings)
-                failures += "ÉCHEC" in line
-                excluded += "HORS CLASSEMENT" in line
-                print(f"  [{i}/{total}] {line}", flush=True)
-                if i % args.publish_every == 0 and i < total:
-                    rankings.publish(con, build_path, SETTINGS)
-                    print(f"[compute_rankings] Instantané publié ({i}/{total}).", flush=True)
+            with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+                results = pool.map(lambda c: _audit_one(c, args.exercice, batch_settings), communes)
+                for i, (commune, result) in enumerate(zip(communes, results), start=1):
+                    line = _record_one(con, commune, result)
+                    failures += "ÉCHEC" in line
+                    excluded += "HORS CLASSEMENT" in line
+                    print(f"  [{i}/{total}] {line}", flush=True)
+                    if i % args.publish_every == 0 and i < total:
+                        rankings.publish(con, build_path, SETTINGS)
+                        print(f"[compute_rankings] Instantané publié ({i}/{total}).", flush=True)
             rankings.finish_build(con, build_path, SETTINGS)
     except rankings.RankingsBuildInProgressError as exc:
         print(f"[compute_rankings] {exc}")

@@ -8,6 +8,7 @@ appels aux modules d'ingestion/scoring.
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -38,6 +39,7 @@ __all__ = [
     "InseeError",
     "MAX_HISTORY_YEARS",
     "ScoringError",
+    "SourceUnavailableError",
     "audit_to_dict",
     "context_note",
     "custom_compare_note",
@@ -58,8 +60,8 @@ CONTEXT_FLAG_SHARE_THRESHOLD = 0.2
 # de vie différent.
 CONTEXT_REVENU_TRANCHE_GAP = 2
 
-# Chaque année d'historique = une requête nationale OFGL par exercice
-# (~10-15s non cachée). Chargé à la demande côté interface (bouton "Voir
+# Chaque année d'historique = les comptes de toute la strate pour cet exercice
+# (quelques secondes si le cache ne les a pas). Chargé à la demande côté interface (bouton "Voir
 # l'évolution"), pas automatiquement à chaque audit.
 MAX_HISTORY_YEARS = 10
 # Nombre maximal de colonnes de la grille de couverture du PDF.
@@ -68,6 +70,10 @@ MAX_COVER_YEARS = 5
 
 class AuditError(Exception):
     """Erreur générique lors de la constitution d'un audit (enveloppe ScoringError/DecpError)."""
+
+
+class SourceUnavailableError(AuditError):
+    """Une source indispensable au score ne répond pas : à réessayer plus tard."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +86,7 @@ class AuditResult:
     generated_at: str
     data_freshness: dict[str, str | None]
     custom_compare_note: str | None = None
+    marches_indisponibles: bool = False
 
 
 def strate_label(score_card: CommuneScoreCard) -> str:
@@ -211,7 +218,7 @@ def context_note(score_card: CommuneScoreCard, settings: Settings = SETTINGS) ->
 DECP_LOW_COVERAGE_THRESHOLD = 3
 
 
-def decp_coverage_note(marches_total_count: int) -> str | None:
+def decp_coverage_note(marches_total_count: int, indisponible: bool = False) -> str | None:
     """Avertissement de complétude déclarative DECP, si peu de marchés ont été retrouvés.
 
     Ne modifie ni ne filtre aucune donnée : signale seulement que l'absence
@@ -219,6 +226,11 @@ def decp_coverage_note(marches_total_count: int) -> str | None:
     plutôt qu'une absence réelle de dépense (DECP est déclaratif, pas
     exhaustif par construction).
     """
+    if indisponible:
+        return (
+            "La source des marchés publics (DECP) n'a pas répondu au moment de l'analyse : les marchés "
+            "de la commune ne sont pas affichés. Relancez l'analyse dans quelques minutes."
+        )
     if marches_total_count >= DECP_LOW_COVERAGE_THRESHOLD:
         return None
     if marches_total_count == 0:
@@ -302,6 +314,21 @@ def _group_markets(markets: list[dict]) -> list[dict]:
     return sorted(grouped, key=lambda g: g["montant"] or 0, reverse=True)
 
 
+OFGL_UNAVAILABLE_MESSAGE = (
+    "La source des comptes des communes (OFGL) ne répond pas pour le moment. Réessayez dans quelques minutes."
+)
+
+
+def _markets_or_none(siren: str | None, settings: Settings) -> list[dict] | None:
+    """Marchés de la commune, ou None si la source n'a pas répondu."""
+    if not siren:
+        return []
+    try:
+        return decp.get_markets_for_commune(siren, settings=settings)
+    except DecpError:
+        return None
+
+
 def run_audit(
     commune_nom: str,
     code_postal: str,
@@ -327,45 +354,24 @@ def run_audit(
 
     from balise.ingestion import ofgl  # import tardif : évite un cycle avec balise.scoring
 
-    resolved_exercice = exercice if exercice is not None else ofgl.latest_exercice(
-        commune.code_insee, settings=settings
-    )
-
-    compare_note: str | None = None
-    if compare_to:
-        peer_codes: list[str] = []
-        unresolved_names: list[str] = []
-        for nom, cp in compare_to:
-            try:
-                peer_identity = resolve_commune(nom, cp, settings=settings, use_cache=use_cache)
-                peer_codes.append(peer_identity.code_insee)
-            except (CommuneNotFoundError, CommuneAmbiguousError):
-                unresolved_names.append(f"{nom} ({cp})")
-
+    # Marchés et démographie viennent d'autres sources que les comptes : on
+    # les demande pendant que le score se calcule.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        marches_future = pool.submit(_markets_or_none, commune.siren, settings)
+        demographie_future = pool.submit(insee_demographie.get_age_breakdown, commune.code_insee, settings=settings)
         try:
-            score_card = score_commune_custom(
-                commune.code_insee, peer_codes, exercice=resolved_exercice, settings=settings
+            score_card, compare_note, budget_reference = _score_for_audit(
+                commune, exercice, compare_to, settings, use_cache
             )
         except ScoringError as exc:
             raise AuditError(str(exc)) from exc
-        compare_note = custom_compare_note(score_card, unresolved_names, settings=settings)
-    else:
-        try:
-            score_card = score_commune(commune.code_insee, exercice=resolved_exercice, settings=settings)
-        except ScoringError as exc:
-            raise AuditError(str(exc)) from exc
+        except ofgl.OfglError as exc:
+            raise SourceUnavailableError(OFGL_UNAVAILABLE_MESSAGE) from exc
+        marches = marches_future.result()
+        demographie = demographie_future.result()
 
-    marches: list[dict] = []
-    if commune.siren:
-        try:
-            marches = decp.get_markets_for_commune(commune.siren, settings=settings)
-        except DecpError:
-            marches = []
-    commune_financials = ofgl.get_financial_data(commune.code_insee, exercice=resolved_exercice, settings=settings)
-    budget_reference = (commune_financials or {}).get("charges_de_fonctionnement")
-    marches_grouped = _flag_outlier_markets(_group_markets(marches), budget_reference)
+    marches_grouped = _flag_outlier_markets(_group_markets(marches or []), budget_reference)
     marches_notables = tuple(marches_grouped[:markets_limit])
-    demographie = insee_demographie.get_age_breakdown(commune.code_insee, settings=settings)
 
     ofgl_freshness = ofgl.get_data_freshness(commune.code_insee, settings=settings)
     decp_freshness = decp.get_markets_freshness(commune.siren, settings=settings) if commune.siren else None
@@ -385,7 +391,55 @@ def run_audit(
         generated_at=datetime.now(timezone.utc).isoformat(),
         data_freshness=data_freshness,
         custom_compare_note=compare_note,
+        marches_indisponibles=marches is None,
     )
+
+
+def _score_for_audit(
+    commune: CommuneIdentity,
+    exercice: int | None,
+    compare_to: list[tuple[str, str]] | None,
+    settings: Settings,
+    use_cache: bool,
+) -> tuple[CommuneScoreCard, str | None, float | None]:
+    """Score, note du groupe choisi et budget de fonctionnement (repère des montants exceptionnels)."""
+    from balise.ingestion import ofgl  # import tardif : évite un cycle avec balise.scoring
+
+    resolved_exercice = exercice if exercice is not None else ofgl.latest_exercice(
+        commune.code_insee, settings=settings
+    )
+
+    compare_note: str | None = None
+    if compare_to:
+        peer_codes: list[str] = []
+        unresolved_names: list[str] = []
+
+        def load_peer(pair: tuple[str, str]) -> str | None:
+            """Code INSEE d'une commune choisie, ses comptes déjà mis en cache pour la suite."""
+            try:
+                code_insee = resolve_commune(*pair, settings=settings, use_cache=use_cache).code_insee
+            except (CommuneNotFoundError, CommuneAmbiguousError):
+                return None
+            ofgl.get_financial_data(code_insee, exercice=resolved_exercice, settings=settings)
+            return code_insee
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for (nom, cp), code_insee in zip(compare_to, pool.map(load_peer, compare_to)):
+                if code_insee is None:
+                    unresolved_names.append(f"{nom} ({cp})")
+                else:
+                    peer_codes.append(code_insee)
+
+        score_card = score_commune_custom(
+            commune.code_insee, peer_codes, exercice=resolved_exercice, settings=settings
+        )
+        compare_note = custom_compare_note(score_card, unresolved_names, settings=settings)
+    else:
+        score_card = score_commune(commune.code_insee, exercice=resolved_exercice, settings=settings)
+
+    commune_financials = ofgl.get_financial_data(commune.code_insee, exercice=resolved_exercice, settings=settings)
+    budget_reference = (commune_financials or {}).get("charges_de_fonctionnement")
+    return score_card, compare_note, budget_reference
 
 
 def run_history(
@@ -406,15 +460,25 @@ def run_history(
 
     from balise.ingestion import ofgl  # import tardif : évite un cycle avec balise.scoring
 
-    latest = ofgl.latest_exercice(commune.code_insee, settings=settings)
-    if latest is None:
-        raise AuditError(f"Aucun exercice OFGL disponible pour la commune {commune.code_insee}.")
+    def score_for(exercice: int) -> CommuneScoreCard | None:
+        try:
+            return score_commune(commune.code_insee, exercice=exercice, settings=settings)
+        except ScoringError:
+            return None
+
+    try:
+        latest = ofgl.latest_exercice(commune.code_insee, settings=settings)
+        if latest is None:
+            raise AuditError(f"Aucun exercice OFGL disponible pour la commune {commune.code_insee}.")
+        exercices = range(latest, latest - years, -1)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            cards = list(pool.map(score_for, exercices))
+    except ofgl.OfglError as exc:
+        raise SourceUnavailableError(OFGL_UNAVAILABLE_MESSAGE) from exc
 
     points = []
-    for exercice in range(latest, latest - years, -1):
-        try:
-            card = score_commune(commune.code_insee, exercice=exercice, settings=settings)
-        except ScoringError:
+    for exercice, card in zip(exercices, cards):
+        if card is None:
             continue
         points.append(
             {
@@ -474,7 +538,7 @@ def statuses_by_exercice(result: AuditResult, settings: Settings = SETTINGS) -> 
                 if not strate or not ofgl.peer_group_is_cached(strate, exercice, settings=settings):
                     break
                 precedente = score_commune(card.code_insee, exercice=exercice, settings=settings)
-        except ScoringError:
+        except (ScoringError, ofgl.OfglError):
             break
         points.append(
             {"exercice": exercice, "statuts": {it.key: it.qualification for it in precedente.items if it.in_score}}
@@ -567,7 +631,7 @@ def audit_to_dict(result: AuditResult) -> dict:
             for m in result.marches_notables
         ],
         "marches_total_count": result.marches_total_count,
-        "decp_coverage_note": decp_coverage_note(result.marches_total_count),
+        "decp_coverage_note": decp_coverage_note(result.marches_total_count, result.marches_indisponibles),
         "demographie": result.demographie,
         "generated_at": result.generated_at,
         "data_freshness": result.data_freshness,

@@ -37,9 +37,9 @@ global 0-100. Deux bugs supplémentaires trouvés et corrigés au passage
   un même agrégat (la dernière ligne rencontrée écrasait les précédentes) —
   filtré désormais sur le budget principal uniquement ;
 - une requête de groupe de comparaison par strate seule renvoie des
-  centaines de milliers de lignes à l'échelle nationale, très au-delà de
-  `max_records_per_query` — la requête est désormais restreinte côté
-  serveur (budget principal + agrégats connus + exercice).
+  centaines de milliers de lignes à l'échelle nationale — la requête est
+  désormais restreinte côté serveur (budget principal + agrégats connus +
+  exercice).
 
 **Interface web connectée au backend** : `server.py` (Flask) expose
 `GET /api/audit?commune=...&code_postal=...` et sert `static/` (page unique
@@ -214,10 +214,9 @@ Contenu du rapport :
   `balise.config.DEFAULT_MAINTENANCE_CPV_CODES`) — **attention, c'est un
   cumul de marchés notifiés, pas une dépense annuelle** comme les 6 autres
   postes ; le rapport le signale explicitement à côté de ce poste.
-  Requête nationale unique (indépendante de la commune), lente au premier
-  appel global (~2 min, un appel par code CPV, chacun sous la limite de
-  pagination OpenDataSoft de 10 000 lignes), puis mise en cache 30 jours et
-  réutilisée pour toutes les communes suivantes.
+  Requête nationale (indépendante de la commune, un appel par code CPV, une
+  dizaine de secondes en tout), puis mise en cache 30 jours et réutilisée
+  pour toutes les communes suivantes.
 - **Contexte démographique** (répartition par tranche d'âge, recensement
   INSEE le plus récent) via `balise.ingestion.insee_demographie`
   (`api.insee.fr/melodi`, sans clé). Informatif, **hors score** : une
@@ -288,6 +287,18 @@ l'affichage d'avertissements) :
   requête aux seuls agrégats utilisés par le scoring (comme le fait déjà le
   groupe de pairs), ramenant le volume à quelques dizaines de lignes par
   commune.
+- **Lecture complète des sources** (`balise.ingestion._opendatasoft`). Les
+  portails étaient lus par pages de 100 lignes. Sans ordre de tri, deux pages
+  peuvent se chevaucher : 369 doublons, donc 369 lignes manquantes, sur 8 358
+  marchés d'entretien de voirie. Des plafonds coupaient aussi les gros
+  volumes (1 000 marchés lus sur 6 255 pour Paris, 6 000 communes sur 11 236
+  pour les villages de 500 à 2 000 habitants, dont l'analyse n'aboutissait
+  pas). L'outil demande maintenant l'export complet et vérifie que le nombre
+  de lignes reçues est celui annoncé par la source.
+- **Quand une source ne répond pas**, la dernière copie connue est servie même
+  si elle a plus de 30 jours (sa date réelle reste affichée). Sans copie,
+  l'utilisateur voit un message clair ; les marchés manquants sont signalés
+  comme tels, jamais présentés comme une absence de marchés.
 - **Indicateur de complétude déclarative DECP** (`balise.pipeline.decp_coverage_note`).
   DECP est un système déclaratif : rien n'oblige une commune à publier tous
   ses marchés. Sous 3 marchés distincts trouvés (tous exercices confondus),
@@ -358,9 +369,8 @@ classement mémorise la méthode avec laquelle elle a été calculée. Après un
 changement de méthode, le site n'affiche que les communes recalculées
 (jamais un mélange des deux méthodes), et `--resume` recalcule les autres.
 
-Comptez ~2 min de démarrage à froid (fetch national DECP "Entretien", une
-fois) puis quelques secondes par commune — de l'ordre de 1 à 3 h pour la
-France entière selon la latence des API. Les communes en échec (données
+Comptez une vingtaine de minutes pour la France entière, selon la latence des
+API et `--workers` (3 communes en même temps par défaut). Les communes en échec (données
 OFGL absentes, etc.) sont listées à part, jamais inventées. Relancer le
 script met à jour les communes recalculées sans effacer les autres.
 
@@ -396,8 +406,7 @@ et garder le vocabulaire factuel ("écart à la moyenne du groupe"), pas
 
 **Vercel n'est pas adapté à cette appli** : ses fonctions serverless ont un
 timeout court (10-60s) et un système de fichiers éphémère, incompatible
-avec le cache DuckDB local et le fetch national "Entretien" qui prend ~2
-min à froid. Render (ou tout hébergeur supportant un process long-running
+avec le cache DuckDB local. Render (ou tout hébergeur supportant un process long-running
 avec disque persistant — Fly.io, Railway...) convient, lui, nativement.
 
 ```bash
@@ -411,34 +420,24 @@ Service web Python, `gunicorn` comme serveur de production, disque
 persistant monté sur `BALISE_CACHE_DIR` pour le cache DuckDB.
 
 Points d'attention :
-- **1 seul worker gunicorn** (`--workers 1`) : DuckDB n'autorise qu'un seul
-  processus en écriture à la fois sur le fichier de cache. Plusieurs
-  workers en parallèle provoqueraient des erreurs de verrou. Suffisant pour
-  un usage à faible trafic ; à revoir (ex. bascule vers une base supportant
-  l'écriture concurrente) si le trafic augmente.
+- **1 seul worker gunicorn, 8 threads** : DuckDB n'autorise qu'un seul
+  processus en écriture à la fois sur le fichier de cache, donc pas de
+  `--workers 2`. Les threads sont réglés dans `gunicorn.conf.py`, lu
+  automatiquement : une analyse longue ne bloque pas les autres visiteurs.
+  Ce fichier limite aussi la mémoire (pic mesuré à 350 Mo, pour 512 sur
+  l'offre `starter`).
 - **Disque persistant** : nécessite un plan payant Render (le plan gratuit
   n'inclut pas de disque persistant — `render.yaml` est réglé sur `starter`).
   Sans disque persistant, l'appli fonctionne quand même, mais perd son
   cache à chaque redémarrage/veille du service (le plan gratuit met le
-  service en veille après 15 min d'inactivité), ce qui peut faire
-  réapparaître le fetch "Entretien" de ~2 min à chaque réveil.
+  service en veille après 15 min d'inactivité), ce qui
+  rallonge chaque réveil d'une quinzaine de secondes.
 - **Pré-chauffage dans la `startCommand`** (`python scripts/warm_cache.py &&
-  gunicorn ...`) : le fetch national "Entretien" (~2 min la première fois,
-  instantané ensuite tant que le cache a moins de 30 jours) tourne **avant**
-  gunicorn, dans un process séparé. *Correction* : une version précédente le
-  mettait en `preDeployCommand`, or sur Render la pré-commande tourne sur une
-  instance **sans accès au disque persistant** — le cache qu'elle remplissait
-  était jeté aussitôt, ce pré-chauffage n'a donc jamais servi en production.
-  Ne surtout pas le lancer en
-  tâche de fond dans le process qui sert les requêtes HTTP — une première
-  version faisait ça, et avec un seul worker gunicorn en mode "sync", ce
-  travail long empêchait le worker de répondre au signal de vie du maître,
-  qui le tuait (`[CRITICAL] WORKER TIMEOUT` puis `SIGKILL`) après ~120s :
-  le service plantait avant même sa première vraie requête (constaté en
-  déploiement réel). Un appel OFGL non caché sur une nouvelle
-  strate/exercice (~20-40s, marge réseau Render incluse) reste possible sur
-  une requête individuelle — `--timeout 180` dans `startCommand` couvre ce
-  cas.
+  gunicorn ...`) : les données nationales communes à toutes les analyses
+  (une quinzaine de secondes la première fois, instantané ensuite tant que le
+  cache a moins de 30 jours) sont chargées **avant** gunicorn. Pas en
+  `preDeployCommand` : sur Render, elle tourne sur une instance sans accès au
+  disque persistant, et ce qu'elle remplit est perdu.
 - **Lancer le classement national sur Render** : depuis l'onglet **Shell**
   du service web (plan payant), car c'est la seule chose qui a accès au
   disque — ni la pré-commande de déploiement, ni les cron jobs, ni les jobs
@@ -466,10 +465,7 @@ pytest -q
 ```
 
 Les tests mockent les appels HTTP (`requests.get` / `fetch_records`) :
-aucun accès réseau n'est nécessaire pour les exécuter. 23 tests couvrent la
-résolution INSEE, la pagination OpenDataSoft, et la résolution tolérante de
-schéma OFGL/DECP contre des jeux de données simulés réalistes — mais aucun
-n'a pu être exécuté contre les vraies API depuis cet environnement.
+aucun accès réseau n'est nécessaire pour les exécuter.
 
 ## Architecture
 
@@ -489,7 +485,7 @@ balise/
   storage/db.py                # cache local DuckDB (résolutions INSEE + cache générique par requête OFGL/DECP)
   storage/rankings.py          # classement national : construction, publication atomique, requêtes région/département
   ingestion/
-    _opendatasoft.py           # client générique API OpenDataSoft v2.1 "records" (pagination limit/offset)
+    _opendatasoft.py           # client générique API OpenDataSoft v2.1 (première page, puis export complet)
     _http.py                   # téléchargement HTTP en flux (inutilisé pour l'instant, gardé pour un futur besoin de fichier bulk)
     insee.py                   # résolution commune -> code INSEE/SIREN (implémenté)
     ofgl.py                    # agrégats financiers OFGL (implémenté, validé en conditions réelles)
